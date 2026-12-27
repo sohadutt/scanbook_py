@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "scanbook-ocr"
 version = "0.1.0"
-description = "Local Bengali and multilingual book OCR to Markdown and searchable PDF"
+description = "Local multilingual book OCR to reflowable EPUB, Markdown and searchable PDF"
 requires-python = ">=3.11"
 license = "AGPL-3.0-only"
 readme = "README.md"
@@ -18,6 +18,12 @@ dependencies = [
 
 [project.scripts]
 scanbook = "scanbook_ocr.cli:main"
+
+[project.urls]
+Repository = "https://github.com/sohadutt/epub_maker"
+
+[tool.hatch.build.targets.sdist]
+include = ["/src", "/tests", "/examples", "/README.md", "/LICENSE", "/pyproject.toml", "/uv.lock"]
 
 [dependency-groups]
 dev = ["pytest>=8", "ruff"]

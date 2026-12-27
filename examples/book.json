@@ -1,0 +1,12 @@
+{
+  "title": "Night Stories",
+  "locale": "en",
+  "cover": [0, 0, 1, 1],
+  "start": 3,
+  "contents": [2],
+  "illustrations": [5],
+  "chapters": [
+    {"page": 3, "title": "The Lantern", "author": "A. Roy", "printed": "1"},
+    {"page": 7, "title": "The River", "author": "R. Sen", "printed": "5"}
+  ]
+}

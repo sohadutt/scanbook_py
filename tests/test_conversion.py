@@ -1,4 +1,6 @@
 import os
+import sys
+from pathlib import Path
 from xml.etree import ElementTree
 from zipfile import ZipFile
 
@@ -6,6 +8,7 @@ import pymupdf as pdf
 import pytest
 
 from scanbook_ocr import convert
+from scanbook_ocr.cli import main
 
 
 @pytest.fixture
@@ -54,12 +57,43 @@ def test_illustrations_and_cover(source):
         {"config": {"start": 3}},
         {"config": {"cover": [1, 1, 0, 0]}},
         {"config": {"chapters": [{"page": 1, "title": ""}]}},
+        {"config": {"chapters": [{"page": 1}]}},
+        {"config": {"chapters": [{"page": 1, "title": "A", "centered": "false"}]}},
+        {"config": {"cover": True}},
+        {"config": {"contents": "2"}},
+        {"config": {"title": 42}},
     ],
 )
 def test_invalid_settings(source, options):
     with pytest.raises(ValueError):
         convert(source, **options)
     assert not source.with_suffix(".epub").exists()
+
+
+def test_documented_cli(tmp_path, monkeypatch):
+    folder = tmp_path / "books" / "night"
+    folder.mkdir(parents=True)
+    with pdf.open() as doc:
+        for n in range(1, 8):
+            doc.new_page().insert_text((50, 50), f"Body page {n}")
+        doc.save(folder / "night.pdf")
+    settings = Path(__file__).resolve().parents[1] / "examples/book.json"
+    monkeypatch.chdir(folder)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["scanbook", "night.pdf", "--config", str(settings), "-l", "eng", "-o", "output"],
+    )
+    main()
+    output = folder / "output"
+    with ZipFile(output / "night.epub") as archive:
+        assert b"The Lantern" in archive.read("EPUB/nav.xhtml")
+        assert b"Body page 1" not in archive.read("EPUB/part1.xhtml")
+        assert b"Body page 7" in archive.read("EPUB/part2.xhtml")
+        assert "EPUB/illustration5.jpg" in archive.namelist()
+    with pdf.open(output / "night_searchable.pdf") as doc:
+        assert doc.get_toc() == [[1, "The Lantern", 3], [1, "The River", 7]]
+    assert "Body page 2" not in (output / "night.md").read_text()
 
 
 @pytest.mark.skipif(not os.getenv("SCANBOOK_RUN_OCR"), reason="requires English traineddata")

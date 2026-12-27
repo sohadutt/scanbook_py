@@ -14,6 +14,12 @@ def validate(config, count):
     allowed = {"title", "chapters", "illustrations", "contents", "start", "cover", "locale"}
     if not isinstance(config, dict) or set(config) - allowed:
         raise ValueError("Invalid book configuration keys")
+    for key in ("chapters", "illustrations", "contents"):
+        if key in config and not isinstance(config[key], list):
+            raise ValueError(f"{key} must be an array")
+    for key in ("title", "locale"):
+        if key in config and (not isinstance(config[key], str) or not config[key].strip()):
+            raise ValueError(f"{key} must be a non-empty string")
     chapters = config.get("chapters", [])
     numbers = [
         config.get("start", 1),
@@ -21,15 +27,33 @@ def validate(config, count):
         *config.get("contents", []),
     ]
     seen = set()
-    for item in chapters:
+    for index, item in enumerate(chapters, 1):
+        if not isinstance(item, dict) or not {"page", "title"} <= item.keys():
+            raise ValueError(f"Chapter {index} requires page and title")
+        if item.keys() - {"page", "title", "author", "printed", "centered"}:
+            raise ValueError(f"Unknown field in chapter {index}")
+        if not isinstance(item.get("author", ""), str) or type(item.get("centered", False)) != bool:
+            raise ValueError(f"Chapter {index} requires a string author and boolean centered flag")
         n = item["page"]
-        if n in seen or not isinstance(item["title"], str) or not item["title"].strip():
+        if (
+            type(n) is not int
+            or n in seen
+            or not isinstance(item["title"], str)
+            or not item["title"].strip()
+        ):
             raise ValueError("Chapters need a unique page and non-empty title")
         seen.add(n)
         numbers.append(n)
     if any(type(n) != int or not 1 <= n <= count for n in numbers):
         raise ValueError(f"Page numbers must be integers from 1 to {count}")
     if "cover" in config:
+        crop = config["cover"]
+        if (
+            not isinstance(crop, list)
+            or len(crop) != 4
+            or any(type(v) not in (float, int) for v in crop)
+        ):
+            raise ValueError("Cover must contain four numbers")
         x, y, r, b = config["cover"]
         if not (0 <= x < r <= 1 and 0 <= y < b <= 1):
             raise ValueError("Expected normalized cover crop [left,top,right,bottom]")
