@@ -10,13 +10,15 @@ is `scanbook-ocr`, and the import is `scanbook_ocr`.
 ## Quick start
 
 Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then choose
-one installation method. Python 3.12 is the tested version. The package requires
-Python 3.11 or later.
+one installation method. Scanbook requires Python 3.15 or later. The checkout
+pins Python 3.15 in `.python-version`, so `uv` selects it automatically.
+The project uses PyMuPDF 1.x to avoid the Python 3.15 wheel dependency on
+ONNX Runtime introduced by the PyMuPDF 2.x bundle.
 
 **Install the command** to use it from any directory:
 
 ```sh
-uv tool install --python 3.12 git+https://github.com/sohadutt/epub_maker.git
+uv tool install --python 3.15 git+https://github.com/sohadutt/epub_maker.git
 scanbook --help
 scanbook "My Book.pdf" -o editions
 ```
@@ -29,7 +31,7 @@ terminal. To update a Git installation, repeat the install with `--reinstall`.
 ```sh
 git clone https://github.com/sohadutt/epub_maker.git
 cd epub_maker
-uv sync --locked --python 3.12
+uv sync --locked
 uv run scanbook --help
 ```
 
@@ -37,6 +39,26 @@ Use `uv run scanbook` in place of `scanbook` throughout this guide when working
 from a checkout. If your platform lacks a `tesserocr` wheel, install Tesseract,
 Leptonica development headers and `pkg-config` before installing the package.
 On macOS these are available via `brew install tesseract leptonica pkg-config`.
+
+### Open your books
+
+From the project directory, run:
+
+```sh
+uv run scanbook
+```
+
+Scanbook finds PDFs in `books/` and its immediate subfolders. With one book
+it opens proofreading directly. With several it offers a numbered choice.
+You can also run from a book folder, or choose one by name:
+
+```sh
+uv run scanbook list
+uv run scanbook night
+```
+
+The folders are the library. Adding, moving or removing a book requires no
+registration. Files ending in `_searchable.pdf` are excluded from discovery.
 
 ## Keep one folder per book
 
@@ -66,8 +88,9 @@ The EPUB embeds its own images and fonts. Send just the `.epub` to your reader.
 ### Add chapter titles, authors, and artwork
 
 Copy [examples/book.json](examples/book.json) and edit it to match your PDF.
-The example needs at least seven pages. Settings are only read when you pass
-`--config`. The second run below replaces all three exports; save any manual
+The example needs at least seven pages. Proofreading finds the matching JSON
+automatically. For direct PDF conversion, pass `--config` as shown below.
+The second run below replaces all three exports; save any manual
 edits elsewhere first.
 
 ```sh
@@ -90,6 +113,7 @@ once. Printed page numbers may differ.
 | `contents` | List of printed index pages to omit from EPUB and Markdown. They remain in the PDF. |
 | `illustrations` | Pages to skip during OCR, embed as grayscale JPEGs in EPUB, and link from Markdown. Use for full-page art; any text on those pages remains part of the image. |
 | `chapters` | Array of chapter records. A nonempty list replaces the PDF outline. Omit to use existing PDF bookmarks for navigation. |
+| `corrections` | OCR word replacements for the whole book or individual PDF pages. See below. |
 
 Each chapter needs a unique integer `page` and a nonempty `title`. Optional
 `author` adds a byline, and `printed` labels the Markdown contents link.
@@ -118,14 +142,16 @@ authors and page positions before sharing an edition.
 ## Command reference
 
 ```text
-scanbook SOURCE [-o DIR] [-l LANGUAGE] [-j WORKERS] [--config FILE]
+scanbook [SOURCE] [--list] [-o DIR] [-l LANGUAGE] [-j WORKERS] [--config FILE]
          [--ocr auto|always|never] [--dpi DPI] [--cache DIR]
-         [--tessdata DIR] [--force]
+         [--tessdata DIR] [--review] [--proofread] [--dictionary FILE] [--force]
+         [--log FILE] [--no-progress]
 ```
 
 | Argument | Default | Use |
 | --- | --- | --- |
-| `SOURCE` | required | Nonempty, unlocked PDF. Quote paths with spaces. |
+| `SOURCE` | discover books | Book name or directory for proofreading, or an unlocked PDF for conversion. Quote paths with spaces. |
+| `--list` | off | List discovered PDFs and exit. Also available as `scanbook list`. |
 | `-o`, `--output` | source directory | Create this directory and write all three exports there. |
 | `-l`, `--language` | `ben` | Tesseract code, e.g. `eng` or `ben+eng`. |
 | `-j`, `--workers` | `4` | Number of OCR processes, from 1 to 32. |
@@ -134,11 +160,30 @@ scanbook SOURCE [-o DIR] [-l LANGUAGE] [-j WORKERS] [--config FILE]
 | `--dpi` | `200` | Rendering resolution, from 72 to 600. |
 | `--cache` | `OUTPUT/.scanbook` | Directory for reusable per-page TSV data. |
 | `--tessdata` | see below | Directory containing `.traineddata` files. |
+| `--review` | off | Write `SOURCE_STEM.review.tsv` beside the three exports. |
+| `--proofread` | off | Start a local browser interface after conversion. |
+| `--dictionary` | none | Add a whitespace-separated UTF-8 word list to the proofreading vocabulary. |
 | `--force` | off | Allow replacing existing exports, including manual edits. |
+| `--log` | `~/.cache/scanbook/scanbook.log` | Specify a different activity log. |
+| `--no-progress` | off | Hide terminal progress while keeping the activity log. |
 
-The CLI prints the three output paths to standard output. OCR progress goes to
-standard error every ten uncached pages and at completion. A cached run can
-finish without printing progress.
+### Progress and logs
+
+The terminal shows progress for page checks, uncached OCR, page preparation,
+EPUB sections, PDF text placement and background retries. Bars include counts,
+elapsed time, processing rate and estimated time remaining. Redirected standard
+error gets periodic summaries. Conversion paths go to standard output.
+
+In the browser, **Reviewed** counts approved words and matched rules across
+the entire book, including queued approvals. **OCR retries** tracks the
+background queue including cached results. A completed retry still needs a
+human decision. A separate indicator appears during **Save & rebuild**.
+
+The activity log includes timestamps, process IDs, paths, settings, cache hits,
+page processing, timings, retry counts, HTTP response codes, approvals, exports
+and failures. It rotates at 5 MB and keeps three backups. It omits recognized
+text, replacement values and private session URLs. Paths can reveal book names;
+check logs before sharing them.
 
 ### Choosing an OCR mode
 
@@ -212,6 +257,76 @@ objects. `config` takes a dictionary. Keyword arguments `ocr`, `dpi`, `cache`,
 and total **uncached** OCR page counts. Handle `FileExistsError` for existing
 outputs and `ValueError` for invalid settings.
 
+## Proofreading OCR
+
+### Review scans in your browser
+
+```sh
+uv run scanbook
+```
+
+In an interactive terminal the browser opens automatically. Otherwise open
+the printed `127.0.0.1` link on this computer. Stop with Ctrl+C and resume
+with the same command. Opening an existing edition leaves its files alone.
+**Save & rebuild** replaces exports, including any direct edits to them.
+
+For `night.pdf`, proofreading picks up `night.json` and the existing OCR
+cache, enables the review report, and finds saved edits in `proof/`,
+`corrected/`, `output/` or beside the PDF. It reuses an existing `proof/`
+or `corrected/` EPUB when there are no saved edits. New reviews use `proof/`
+and `output/.scanbook/`. Explicit paths override these defaults. If multiple
+editions have saved edits, choose one with `-o`. For nondefault OCR language,
+DPI or models, pass the same options used for conversion.
+
+1. Compare the orange outline in the scan with the highlighted OCR word.
+   Search by word or PDF page. **Both retries agree on a change** shows
+   suggestions supported by the vocabulary and both enhanced crops. Switch
+   back to this filter to refresh it as background retries finish.
+2. Select a suggestion or type the reading, including any punctuation.
+   **Approve & next** queues only this occurrence. Use **Skip** when uncertain.
+   To revise a queued approval, find it under **Reviewed**.
+3. **Save & rebuild** writes `SOURCE_STEM.edits.json` and refreshes all three
+   exports. Keep that file with the output directory. Subsequent conversions
+   load it automatically. These edits take priority over book JSON rules and
+   are tied to the original OCR cache identity. Choose a new output directory
+   when changing the source PDF, model or DPI.
+
+The interface retries flagged words locally with contrast adjustment, slight
+rotation, noise filtering and a second black-and-white pass. It caches retry
+results in `.scanbook`. A statistical language model counts high-confidence
+words and adjacent word pairs in the book. It ranks similar spellings using
+those counts and the retry results. Add author names or specialist vocabulary
+with `--dictionary words.txt`. Suggestions require approval; agreement alone
+cannot establish what was printed. The local server and cache contain book
+text. Keep the link private.
+
+### Export a report and correct recurring errors
+
+Run with `--review` (Python: `review=True`) to list changed OCR words and
+words with Tesseract confidence below 60. The tab-separated report includes
+the PDF page, confidence, original word, output word and original line. Check
+the scan before accepting a reading. High-confidence errors can still occur.
+
+Bengali OCR automatically cleans a few recurring errors such as `অজন্র` →
+`অজস্র`. Add verified fixes to the book JSON and rerun with the same cache:
+
+```json
+{
+  "corrections": {
+    "all": {"কিনু": "কিন্তু", "ভুত": "ভূত"},
+    "12": {"কিনু": "কিনু", "ভুত!": "ভূত?"}
+  }
+}
+```
+
+Page rules take priority. Here page 12 preserves a character's name. Each
+rule matches a single, case-sensitive OCR token, first literally and then
+without surrounding punctuation. A bare word preserves surrounding punctuation.
+An empty replacement removes the token. Replacements are applied once, so
+they cannot trigger another rule. All three editions use the corrected OCR;
+the source, cached TSV, native PDF text and configured headings stay unchanged.
+Use `--force` only after backing up edits to previous exports.
+
 ## Reading and checking the result
 
 1. Compare the opening, middle, and final pages with the PDF, especially dialogue,
@@ -253,7 +368,7 @@ JSON and any corrected editions. To reclaim space, delete only that book's
 ## Development
 
 ```sh
-uv sync --locked --python 3.12
+uv sync --locked
 uv run ruff check
 uv run ruff format --check src tests
 uv run pytest -q
@@ -268,9 +383,13 @@ workflow runs the OCR test as well. Build artifacts go to `dist/`.
 | Path | Responsibility |
 | --- | --- |
 | `src/scanbook_ocr/cli.py` | Argument parsing, progress and errors |
+| `src/scanbook_ocr/activity.py` | Rotating activity logs and terminal progress |
 | `src/scanbook_ocr/convert.py` | Settings, page selection and export orchestration |
 | `src/scanbook_ocr/recognize.py` | Model downloads, worker pool, rendering and cache |
 | `src/scanbook_ocr/layout.py` | TSV parsing, paragraph grouping and PDF text placement |
+| `src/scanbook_ocr/proofread.py` | OCR corrections and review rows |
+| `src/scanbook_ocr/studio.py` | Word crops, OCR retries, vocabulary and saved approvals |
+| `src/scanbook_ocr/web.py`, `review.html` | Local review server and browser interface |
 | `src/scanbook_ocr/reader.py` | EPUB packaging, images, typography and navigation |
 | `tests/` | Generated fixtures and conversion checks |
 

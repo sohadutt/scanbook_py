@@ -62,6 +62,11 @@ def test_illustrations_and_cover(source):
         {"config": {"cover": True}},
         {"config": {"contents": "2"}},
         {"config": {"title": 42}},
+        {"config": {"corrections": []}},
+        {"config": {"corrections": {"3": {}}}},
+        {"config": {"corrections": {"1": []}}},
+        {"config": {"corrections": {"all": {"two words": "one"}}}},
+        {"config": {"corrections": {"all": {"bad": None}}}},
     ],
 )
 def test_invalid_settings(source, options):
@@ -114,5 +119,27 @@ def test_scan_and_resume(source):
             assert b.search_for("reader")
             assert a.get_pixmap().digest == b.get_pixmap().digest
     calls.clear()
-    convert(path, force=True, **kwargs)
+    md, searchable, epub = convert(
+        path,
+        force=True,
+        review=True,
+        config={"corrections": {"all": {"reader": "visitor"}}},
+        **kwargs,
+    )
+    assert not calls
+    assert "visitor" in md.read_text()
+    assert "reader\tvisitor" in (path.parent / "scan.review.tsv").read_text()
+    with pdf.open(searchable) as result:
+        assert result[0].search_for("visitor")
+    with ZipFile(epub) as archive:
+        assert b"visitor" in archive.read("EPUB/part1.xhtml")
+    from contextlib import closing
+
+    from scanbook_ocr.studio import Studio
+
+    md.write_text("manual draft")
+    with closing(Studio(path, "eng", 200, None)) as studio:
+        convert(path, review=True, _proofreader=studio, **kwargs)
+        assert studio.freq["reader"] > 0 or any(i["raw"] == "reader" for i in studio.items)
+    assert md.read_text() == "manual draft"
     assert not calls

@@ -7,10 +7,12 @@ from uuid import uuid4
 
 from ebooklib import epub
 
+from .activity import track
 from .recognize import image
 
 
 def jpeg(page, crop=None):
+    """Encode an illustration or normalized cover crop for the EPUB."""
     if crop:
         im = page.get_pixmap(dpi=180).pil_image()
         im = im.crop(tuple(round(v * size) for v, size in zip(crop, im.size * 2)))
@@ -23,6 +25,7 @@ def jpeg(page, crop=None):
 
 
 def write_epub(path, doc, title, language, sections, cover):
+    """Package chapters, artwork, fonts and navigation into an EPUB archive."""
     book = epub.EpubBook()
     book.set_identifier("urn:uuid:" + str(uuid4()))
     book.set_title(title)
@@ -59,7 +62,9 @@ def write_epub(path, doc, title, language, sections, cover):
     )
     book.add_item(style)
     chapters = []
-    for i, (name, author, blocks) in enumerate(sections, 1):
+    for i, (name, author, blocks) in enumerate(
+        track(sections, "Building EPUB", len(sections), "section"), 1
+    ):
         chapter = epub.EpubHtml(title=name, file_name=f"part{i}.xhtml", lang=language)
         body = [f"<h1>{escape(name)}</h1>"]
         if author:

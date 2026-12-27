@@ -1,3 +1,8 @@
+"""Coordinate page selection, OCR, proofreading and edition publishing."""
+
+import csv
+import json
+import re
 from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -5,13 +10,25 @@ from urllib.parse import quote
 
 import pymupdf as pdf
 
+from .activity import log, track
 from .layout import make_layer, overlay, paragraphs, parse, template
+from .proofread import correct, rules_for_book
 from .reader import write_epub
 from .recognize import model_dir, scan
 
 
 def validate(config, count):
-    allowed = {"title", "chapters", "illustrations", "contents", "start", "cover", "locale"}
+    """Check book settings and page references before running OCR."""
+    allowed = {
+        "title",
+        "chapters",
+        "illustrations",
+        "contents",
+        "start",
+        "cover",
+        "locale",
+        "corrections",
+    }
     if not isinstance(config, dict) or set(config) - allowed:
         raise ValueError("Invalid book configuration keys")
     for key in ("chapters", "illustrations", "contents"):
@@ -72,15 +89,21 @@ def convert(
     force=False,
     ocr="auto",
     progress=None,
+    review=False,
+    _proofreader=None,
 ):
     """Return paths to the Markdown, searchable PDF and EPUB editions."""
     source = Path(source).resolve()
     dest = Path(output or source.parent).resolve()
     dest.mkdir(exist_ok=True, parents=True)
     targets = [dest / (source.stem + suffix) for suffix in (".md", "_searchable.pdf", ".epub")]
-    for target in targets:
-        if target.exists() and not force:
-            raise FileExistsError(f"{target} already exists; use --force to replace it")
+    if review:
+        targets.append(dest / (source.stem + ".review.tsv"))
+    existing = next((target for target in targets if target.exists()), None)
+    resume = existing is not None and not force
+    log.info("Source %s, output %s, resume=%s", source, dest, resume)
+    if resume and _proofreader is None:
+        raise FileExistsError(f"{existing} already exists; use --force to replace it")
     if (
         workers < 1
         or workers > 32
@@ -95,8 +118,17 @@ def convert(
         if not doc.is_pdf or doc.needs_pass or not len(doc):
             raise ValueError("An unlocked, nonempty PDF is required")
         validate(config, len(doc))
+        rules = rules_for_book(config, len(doc))
+        bengali = "ben" in language.split("+")
         tmp = Path(stack.enter_context(TemporaryDirectory(dir=dest)))
-        mdfile, pdffile, epubfile = [tmp / t.name for t in targets]
+        mdfile, pdffile, epubfile = [tmp / t.name for t in targets[:3]]
+        writer = None
+        if review and not resume:
+            report = stack.enter_context(
+                (tmp / targets[3].name).open("w", encoding="utf8", newline="")
+            )
+            writer = csv.writer(report, dialect="excel-tab")
+            writer.writerow(["page", "confidence", "original", "output", "original line"])
         title = config.get("title") or doc.metadata.get("title") or source.stem
         locale = config.get("locale", {"ben": "bn", "eng": "en"}.get(language.split("+")[0], "und"))
         chapters = {c["page"]: c for c in config.get("chapters", [])}
@@ -107,13 +139,19 @@ def convert(
         illustrations = set(config.get("illustrations", []))
         contents = set(config.get("contents", []))
         needed = []
-        for n, page in enumerate(doc, 1):
+        for n, page in enumerate(track(doc, "Checking pages", len(doc)), 1):
             if n in illustrations or ocr == "never":
                 continue
             if ocr == "always" or (
                 page.get_images() and sum(c.isalpha() for c in page.get_text()) < 100
             ):
                 needed.append(n)
+        log.info(
+            "Selected %d/%d pages for OCR; %d illustrations",
+            len(needed),
+            len(doc),
+            len(illustrations),
+        )
         if needed:
             folder = scan(
                 source,
@@ -125,7 +163,20 @@ def convert(
                 cache=Path(cache or dest / ".scanbook"),
                 progress=progress,
             )
-            layers = stack.enter_context(template(directory, language))
+            if not resume:
+                layers = stack.enter_context(template(directory, language))
+            edits_file = dest / f"{source.stem}.edits.json"
+            saved = json.loads(edits_file.read_text(encoding="utf8")) if edits_file.exists() else {}
+            if not isinstance(saved, dict) or saved.get("scan", folder.name) != folder.name:
+                raise ValueError(
+                    f"{edits_file} belongs to a different OCR run; choose another output directory"
+                )
+            edits = saved.get("words", {})
+            if not isinstance(edits, dict) or any(not isinstance(v, str) for v in edits.values()):
+                raise ValueError(f"Invalid word edits in {edits_file}")
+            if _proofreader is not None:
+                _proofreader.start(edits_file, folder, edits)
+            log.info("Loaded %d saved approvals; %d correction groups", len(edits), len(rules))
         needed = set(needed)
         md = ["# " + title]
         if chapters:
@@ -143,14 +194,27 @@ def convert(
             md.append("\n".join(rows))
         sections = []
         overlays = {}
-        for n, page in enumerate(doc, 1):
+        stage = "Loading review" if resume else "Preparing pages"
+        for n, page in enumerate(track(doc, stage, len(doc)), 1):
+            log.debug(
+                "Page %d: ocr=%s illustration=%s contents=%s",
+                n,
+                n in needed,
+                n in illustrations,
+                n in contents,
+            )
             chapter = chapters.get(n)
             md.append(f"<!-- PDF page {n} -->")
             if n in needed:
                 width, height, lines = parse(folder / f"{n}.tsv", chapter)
+                lines = correct(lines, n, rules, bengali, writer, edits, _proofreader)
+                if resume:
+                    continue
                 if lines:
                     overlays[n] = make_layer(layers, width, height, lines)
                 body = list(paragraphs(height, lines))
+            elif resume:
+                continue
             else:
                 body = [
                     " ".join(b[4].split()) for b in page.get_text("blocks", sort=True) if b[6] == 0
@@ -165,7 +229,7 @@ def convert(
             if picture:
                 md.append(f"[PDF {n}]({quote(pdffile.name)}#page={n})")
             else:
-                md.extend(body)
+                md.extend(re.sub(r"^([>#*+-]) ", r"\\\1 ", text) for text in body)
             if n >= config.get("start", 1):
                 if chapter or not sections or (not chapters and n % 25 == 1):
                     name = (
@@ -173,17 +237,23 @@ def convert(
                     )
                     sections.append((name, (chapter or {}).get("author"), []))
                 sections[-1][2].extend([n] if picture else body)
+        if resume:
+            log.info("Review loaded; existing exports unchanged")
+            return tuple(targets[:3])
         if not sections:
             raise ValueError("No pages selected for EPUB")
         if config.get("chapters"):
             doc.set_toc([[1, c["title"], n] for n, c in sorted(chapters.items())])
         doc.set_metadata({**doc.metadata, "title": title})
         write_epub(epubfile, doc, title, locale, sections, config.get("cover"))
-        # MuPDF fixes the source object map's size on first import.
-        for n, number in overlays.items():
+        for n, number in track(overlays.items(), "Adding PDF text", len(overlays)):
             overlay(doc[n - 1], layers, number)
         mdfile.write_text("\n\n".join(md) + "\n", encoding="utf8")
+        log.info("Saving searchable PDF")
         doc.save(pdffile, garbage=3, deflate=True)
+        if review:
+            report.close()
         for target in targets:
             (tmp / target.name).replace(target)
-    return tuple(targets)
+            log.info("Published %s (%d bytes)", target, target.stat().st_size)
+    return tuple(targets[:3])

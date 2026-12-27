@@ -1,6 +1,5 @@
 """Read Tesseract TSV once for both output formats."""
 
-import re
 from dataclasses import dataclass, field
 
 import pymupdf as pdf
@@ -8,6 +7,8 @@ import pymupdf as pdf
 
 @dataclass
 class Line:
+    """A detected line with pixel geometry, grouped words and heading status."""
+
     group: tuple
     x: int
     y: int
@@ -18,10 +19,12 @@ class Line:
 
     @property
     def text(self):
+        """Join words in OCR reading order."""
         return " ".join(word[2] for word in self.words)
 
 
 def parse(path, chapter):
+    """Read cached word boxes and match chapter labels inside the header region."""
     lines = []
     width = height = 0
     for row in path.read_text(encoding="utf8").splitlines():
@@ -37,7 +40,6 @@ def parse(path, chapter):
         raise ValueError(f"Invalid OCR cache: {path}")
     lines = [line for line in lines if line.words]
     if chapter:
-        # Replace only matching header regions; leave body text in place.
         candidates = [
             line
             for line in lines
@@ -71,6 +73,7 @@ def parse(path, chapter):
 
 
 def paragraphs(height, lines):
+    """Join lines in the same paragraph while suppressing headings and page noise."""
     prior = None
     paragraph = ""
     for line in lines:
@@ -79,8 +82,6 @@ def paragraphs(height, lines):
             continue
         if line.height > height * 0.12 or (max(t[3] for t in line.words) < 15 and len(text) < 5):
             continue
-        text = text.replace("”*", "”").replace("৷", "।")
-        text = re.sub(r"^([>#*+-]) ", r"\\\1 ", text)
         if prior != line.group:
             if prior:
                 yield paragraph
@@ -93,13 +94,14 @@ def paragraphs(height, lines):
 
 
 def template(directory, language):
-    # MuPDF embeds a Unicode GlyphLessFont with a 500-unit advance.
+    """Create a blank OCR document containing MuPDF's Unicode GlyphLessFont."""
     blank = pdf.Pixmap(pdf.csGRAY, (0, 0, 200, 200), 0)
     blank.clear_with(255)
     return pdf.open("pdf", blank.pdfocr_tobytes(language=language, tessdata=str(directory)))
 
 
 def make_layer(layers, width, height, lines):
+    """Fit invisible words to scan coordinates using the font's half-em advance."""
     font = layers[0].get_fonts()[0][0]
     commands = ["q BT 3 Tr /OCR 1 Tf"]
     for line in lines:

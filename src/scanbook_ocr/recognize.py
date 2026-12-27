@@ -1,14 +1,18 @@
+"""Manage language data, page rendering and parallel OCR with a resumable cache."""
+
 import hashlib
 import os
 import re
 import tempfile
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from multiprocessing import get_context
 from pathlib import Path
 from urllib.request import urlopen
 
 import pymupdf as pdf
 import tesserocr
+
+from .activity import log, track
 
 MODELS = {
     "ben": ("best", "1cd0129288d1f74f6661c35e638e487bd146a66bb732ecd9e011e48dcb0df623"),
@@ -17,21 +21,25 @@ MODELS = {
 
 
 def digest(path):
+    """Hash a source or model file without loading it all into memory."""
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def model_dir():
+    """Locate the configured or default Tesseract data directory."""
     return Path(os.environ.get("TESSDATA_PREFIX") or Path.home() / ".cache/scanbook/tessdata")
 
 
 def models(language, directory):
+    """Install missing official models and return their cache fingerprints."""
     hashes = []
     for code in language.split("+"):
         if not re.fullmatch("[a-zA-Z0-9_]+", code):
             raise ValueError(f"Invalid language: {code}")
         target = directory / f"{code}.traineddata"
         if not target.exists():
+            log.info("Preparing missing language model %s", target)
             if code not in MODELS:
                 raise ValueError(f"Install {target} or supply --tessdata")
             variant, expected = MODELS[code]
@@ -42,11 +50,13 @@ def models(language, directory):
             if hashlib.sha256(data).hexdigest() != expected:
                 raise ValueError(f"Checksum mismatch: {target.name}")
             atomic(target, data)
+        log.info("Using language model %s", target)
         hashes.append(digest(target))
     return hashes
 
 
 def atomic(target, data):
+    """Publish a complete file by replacing its destination on the same filesystem."""
     with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as out:
         tmp = Path(out.name)
         try:
@@ -58,6 +68,7 @@ def atomic(target, data):
 
 
 def init_worker(source, cache, language, directory, dpi):
+    """Open one PDF and one reusable Tesseract engine per worker."""
     global doc, engine, folder, resolution
     os.environ["OMP_THREAD_LIMIT"] = "1"
     doc = pdf.open(source)
@@ -66,7 +77,7 @@ def init_worker(source, cache, language, directory, dpi):
 
 
 def image(page, dpi):
-    # Use the original scan only when it aligns with the complete, upright page.
+    """Use an aligned upright scan directly, otherwise render a bounded grayscale page."""
     images = page.get_images()
     if len(images) == 1 and not page.rotation and not images[0][1]:
         xref = images[0][0]
@@ -87,6 +98,7 @@ def image(page, dpi):
 
 
 def recognize(number):
+    """Recognize and cache a single one-based PDF page in a worker process."""
     try:
         engine.SetImage(image(doc[number - 1], resolution))
         engine.SetSourceResolution(resolution)
@@ -100,6 +112,7 @@ def recognize(number):
 
 
 def scan(source, numbers, *, language, directory, dpi, workers, cache, progress=None):
+    """Reuse valid cached pages and report uncached pages as workers finish them."""
     signature = (
         1,
         digest(source),
@@ -111,6 +124,7 @@ def scan(source, numbers, *, language, directory, dpi, workers, cache, progress=
     folder = cache / hashlib.sha256(repr(signature).encode()).hexdigest()
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     pending = [n for n in numbers if not (folder / f"{n}.tsv").is_file()]
+    log.info("OCR cache %s: %d hits, %d pending", folder, len(numbers) - len(pending), len(pending))
     if pending:
         with ProcessPoolExecutor(
             max_workers=min(workers, len(pending)),
@@ -118,7 +132,11 @@ def scan(source, numbers, *, language, directory, dpi, workers, cache, progress=
             initializer=init_worker,
             initargs=(source, folder, language, directory, dpi),
         ) as pool:
-            for done, _ in enumerate(pool.map(recognize, pending), 1):
+            jobs = {pool.submit(recognize, n): n for n in pending}
+            for done, job in enumerate(track(as_completed(jobs), "Recognizing text", len(jobs)), 1):
+                if job.exception():
+                    log.error("OCR failed on page %d", jobs[job])
+                log.debug("OCR complete: page %d", job.result())
                 if progress:
                     progress(done, len(pending))
     return folder

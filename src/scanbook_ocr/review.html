@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Scanbook · Proofreading</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f7f6f0;color:#203830;font:16px/1.5 system-ui,sans-serif}
+header,footer,.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{background:#173d35;color:white;padding:18px 5vw}header strong{font:26px Georgia,serif}
+button,input,select{font:inherit;border:1px solid #acbbb3;border-radius:7px;padding:9px 14px;background:white;color:#173d35}
+button{cursor:pointer}button:hover{border-color:#25705e;background:#e8f2ed}button:disabled{opacity:.5;cursor:default}
+.primary{background:#196553;color:white;border-color:transparent}.primary:hover{background:#154a3e}
+#save{background:#f3d598;color:#173d35;margin-left:auto}
+main{max-width:980px;margin:32px auto;padding:0 18px}article{background:white;border:1px solid #d7dfd7;border-radius:14px;margin:18px 0;padding:clamp(16px,4vw,36px)}
+#scan{display:block;max-width:100%;max-height:200px;margin:24px auto;min-height:40px}
+#context,#edit{font-size:24px;line-height:1.8}#edit{width:100%;margin:6px 0 16px}
+mark{padding:2px 4px;background:#ffe6b7}small,label,#reads{color:#53695f}
+#choices{margin:12px 0 22px}#choices button{font-size:21px;text-align:left}
+#choices small{display:block;font:12px system-ui}footer{border-top:1px solid #dae2dc;padding-top:20px}
+#approve,#progress{margin-left:auto}#page{width:110px}#search{min-width:0;flex:1}
+#message{color:#91420b}#position{font-variant-numeric:tabular-nums}#original{overflow-wrap:anywhere}
+.meters{display:grid;grid-template-columns:repeat(auto-fit,minmax(255px,1fr));gap:20px;margin-bottom:22px}
+progress{width:100%;height:12px;display:block;margin-top:6px;accent-color:#196553}
+progress[hidden]{display:none}.meters span{float:right;font-variant-numeric:tabular-nums}
+</style>
+<header><strong>Scanbook</strong> Proofreading <button id="save" disabled>Save &amp; rebuild</button></header>
+<main>
+<div class="meters">
+<label>Reviewed <span id="reviewCount"></span><progress id="reviewBar"></progress></label>
+<label>OCR retries <span id="retryCount"></span><progress id="retryBar"></progress></label>
+</div>
+<div class="row">
+<select id="filter" aria-label="Review status">
+<option value="todo">Needs review</option><option value="all">All flagged</option>
+<option value="priority">Both retries agree on a change</option>
+<option value="done">Reviewed</option><option value="changed">Changed</option>
+</select>
+<input id="page" type="number" min="1" placeholder="Page" aria-label="PDF page">
+<input id="search" type="search" placeholder="Find a word" aria-label="Find a word">
+<span id="progress"></span>
+</div>
+<p id="message" role="status">Loading words…</p>
+<progress hidden id="saving" aria-label="Rebuilding editions"></progress>
+<article hidden id="card">
+<div class="row"><strong id="position"></strong><span id="confidence"></span><small id="original"></small></div>
+<img id="scan" alt="Printed line with the selected word outlined">
+<div id="context"></div>
+<hr style="border:0;border-top:1px solid #dae2dc;margin:24px 0">
+<label for="edit">Reading · include punctuation</label>
+<input id="edit" autocomplete="off" spellcheck="false" maxlength="500">
+<div id="reads"></div>
+<div id="choices" class="row"></div>
+<footer>
+<button id="prev">Previous</button><button id="next">Skip</button>
+<button id="restore">Use original</button>
+<button class="primary" id="approve">Approve &amp; next ↵</button>
+</footer>
+</article>
+<small>Approvals affect this occurrence only. Save before closing to update the EPUB, Markdown and PDF.
+An empty reading removes the word.</small>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let items=[], queue=[], pos=0, pending={}, busy=false, generation=0, priority=new Set();
+async function request(url,options){
+  const response=await fetch(url,options);
+  if(!response.ok) throw new Error((await response.json()).error || 'Request failed');
+  return response.json();
+}
+function meter(name,done,total,failed=0){
+  const bar=$(name+'Bar');
+  bar.max=total||1;
+  bar.value=total?done:1;
+  const percent=total?Math.floor(100*done/total):100;
+  $(name+'Count').textContent=`${done.toLocaleString()} / ${total.toLocaleString()} · ${percent}%`+
+    (failed?` · ${failed} failed`:'');
+}
+async function retryStatus(){
+  try{
+    const {done,total,failed}=await request('progress');
+    meter('retry',done,total,failed);
+    if(done<total) setTimeout(retryStatus,1500);
+  }catch(e){$('retryCount').textContent='Unavailable'}
+}
+retryStatus();
+function filter(reset=true){
+  meter('review',items.filter(item=>item.done).length,items.length);
+  const status=$('filter').value, term=$('search').value.trim(), page=Number($('page').value);
+  queue=items.map((_,i)=>i).filter(i=>{
+    const w=items[i];
+    return (!page||page===w.page) && (w.raw.includes(term)||w.text.includes(term)) &&
+      (status==='all'||(status==='done'&&w.done)||(status==='todo'&&!w.done)||(status==='priority'&&!w.done&&priority.has(i))||(status==='changed'&&w.raw!==w.text));
+  });
+  pos=reset?0:Math.max(0,Math.min(pos,queue.length-1));
+  show();
+}
+async function show(){
+  const current=++generation, id=queue[pos], count=Object.keys(pending).length;
+  $('progress').textContent=queue.length?`${pos+1} / ${queue.length}`:'0 results';
+  $('save').disabled=!count||busy;
+  $('save').textContent=count?`Save ${count} & rebuild`:'Save & rebuild';
+  $('card').hidden=id===undefined;
+  $('message').textContent=id===undefined?'No words match these filters.':'';
+  if(id===undefined) return;
+  const w=items[id];
+  $('position').textContent=`PDF page ${w.page}`;
+  $('confidence').textContent=`OCR confidence: ${w.score}`;
+  $('original').textContent=`Original: ${w.raw}`;
+  $('scan').src=`scan/${id}`;
+  $('edit').value=w.text;
+  $('prev').disabled=pos===0;
+  $('next').disabled=pos===queue.length-1;
+  $('choices').replaceChildren();
+  $('context').replaceChildren();
+  $('reads').textContent='Checking the scan…';
+  try{
+    const data=await request(`suggest/${id}`);
+    if(current!==generation) return;
+    data.words.forEach((s,i)=>{
+      const el=document.createElement(i===data.index?'mark':'span');
+      el.textContent=s;
+      $('context').append(el,' ');
+    });
+    $('reads').textContent='OCR retries: '+(data.reads.join(' · ')||'no clear reading');
+    for(const c of data.choices){
+      const b=document.createElement('button'), note=document.createElement('small');
+      b.textContent=c.text;
+      note.textContent=[c.ocr?`${c.ocr} OCR vote(s)`:'',c.known?'Vocabulary':'',c.context?'Context match':''].filter(Boolean).join(' · ');
+      b.append(note);
+      b.onclick=()=>{$('edit').value=c.text;$('edit').focus()};
+      $('choices').append(b);
+    }
+  }catch(e){if(current===generation) $('reads').textContent='Retry unavailable: '+e.message}
+}
+for(const field of ['page','search']) $(field).oninput=()=>filter();
+$('filter').oninput=async()=>{
+  if($('filter').value==='priority'){
+    try{priority=new Set(await request('priority'))}
+    catch(e){$('message').textContent=e.message;return}
+  }
+  filter();
+};
+$('prev').onclick=()=>{if(pos>0){pos--;show()}};
+$('next').onclick=()=>{if(pos+1<queue.length){pos++;show()}};
+$('restore').onclick=()=>{$('edit').value=items[queue[pos]].raw};
+$('approve').onclick=()=>{
+  const id=queue[pos], value=$('edit').value.trim();
+  if(busy||id===undefined||(!value&&!confirm('Remove this word?'))) return;
+  pending[id]=value;
+  items[id].text=value;items[id].done=true;
+  if(['done','all'].includes($('filter').value)) pos++;
+  filter(false);
+};
+$('edit').onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing) $('approve').click()};
+window.onbeforeunload=e=>{if(Object.keys(pending).length){e.preventDefault();e.returnValue=''}};
+$('save').onclick=async()=>{
+  busy=true;$('save').disabled=$('approve').disabled=true;
+  $('saving').hidden=false;
+  $('message').textContent='Saving and rebuilding all editions…';
+  try{
+    const result=await request('save',{method:'POST',headers:{'X-Review':'1'},body:JSON.stringify(pending)});
+    pending={};$('save').textContent='Save & rebuild';
+    $('message').textContent=`Saved ${result.saved}. All editions updated.`;
+  }catch(e){$('message').textContent='Rebuild failed: '+e.message;$('save').disabled=false}
+  finally{busy=false;$('approve').disabled=false;$('saving').hidden=true}
+};
+request('items').then(data=>{items=data;filter()}).catch(e=>{$('message').textContent=e.message});
+</script>
+</html>
