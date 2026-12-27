@@ -1,4 +1,9 @@
 # Byte-compiled / optimized / DLL files
+.scanbook/
+*.traineddata
+*.pdf
+*.epub
+*.tsv
 __pycache__/
 *.py[codz]
 *$py.class
