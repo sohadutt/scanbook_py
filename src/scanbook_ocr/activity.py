@@ -17,6 +17,38 @@ _interactive = ContextVar("scanbook_progress", default=None)
 _listener = ContextVar("scanbook_listener", default=None)
 
 
+class TerminalHandler(logging.StreamHandler):
+    """Keep server messages above live progress bars and escape control characters."""
+
+    def emit(self, record):
+        try:
+            line = self.format(record)
+            safe = "".join(c if c.isprintable() else ascii(c)[1:-1] for c in line)
+            tqdm.write(safe, file=self.stream)
+            self.flush()
+        except OSError, ValueError, TypeError:
+            self.handleError(record)
+
+
+@contextmanager
+def server_activity():
+    """Mirror server activity to stderr for the lifetime of the web interface."""
+    handler = TerminalHandler()
+    handler.setLevel(logging.INFO)
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s", "%H:%M:%S"))
+    handler.addFilter(lambda record: not getattr(record, "progress", False))
+    previous = log.level
+    if not log.isEnabledFor(logging.INFO):
+        log.setLevel(logging.INFO)
+    log.addHandler(handler)
+    try:
+        yield
+    finally:
+        log.removeHandler(handler)
+        handler.close()
+        log.setLevel(previous)
+
+
 @contextmanager
 def listen(callback):
     """Forward stage updates only to the browser opening the current book."""
@@ -88,6 +120,13 @@ def track(items, stage, total, unit="page"):
                 listener(stage, done, total)
                 last = monotonic()
             if done % step == 0 or done == total:
-                log.info("%s: %d/%d (%.2fs)", stage, done, total, monotonic() - start)
+                log.info(
+                    "%s: %d/%d (%.2fs)",
+                    stage,
+                    done,
+                    total,
+                    monotonic() - start,
+                    extra={"progress": True},
+                )
                 if mode is False:
                     print(f"{stage}: {done}/{total} ({done / total:.0%})", file=sys.stderr)

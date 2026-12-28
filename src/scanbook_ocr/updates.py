@@ -32,6 +32,7 @@ def read_remote(url, accept="application/json"):
 
 def latest():
     """Resolve the latest stable release, or main before the first release, to one commit."""
+    log.info("Checking GitHub for updates (running v%s)", __version__)
     try:
         release = json.loads(read_remote(f"{API}/releases/latest"))
     except HTTPError as exc:
@@ -44,7 +45,7 @@ def latest():
         if (
             release.get("draft")
             or release.get("prerelease")
-            or not re.fullmatch(r"v?\d+\.\d+\.\d+", ref)
+            or not re.fullmatch(r"v?[0-9]+\.[0-9]+(?:\.[0-9]+)?", ref)
         ):
             raise ValueError("Expected a stable release tag")
     sha = read_remote(f"{API}/commits/{ref}", "application/vnd.github.sha").strip()
@@ -63,11 +64,13 @@ def latest():
     ):
         raise ValueError("Release metadata does not match the package")
     link = f"{PROJECT}/releases/tag/{ref}" if release else f"{PROJECT}/commit/{sha}"
+    available = version > Version(__version__)
+    log.info("GitHub %s: v%s · %s", ref, version, "update available" if available else "up to date")
     return {
         "latest": str(version),
         "revision": sha,
         "link": link,
-        "available": version > Version(__version__),
+        "available": available,
     }
 
 
@@ -155,6 +158,7 @@ class Updates:
         if not info.get("available") or revision != info["revision"]:
             raise ValueError("Update unavailable or changed. Check again.")
         try:
+            log.info("Installing Scanbook v%s", info["latest"])
             self.restart = install(info["revision"])
         except (OSError, subprocess.SubprocessError) as exc:
             log.warning("Update failed: %s", type(exc).__name__)

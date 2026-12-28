@@ -47,7 +47,8 @@ see the running version and **Check for updates**. The app checks GitHub once
 per web session in the background. It sends no book data. Offline, the running
 version remains visible. You can also run `scanbook --version`.
 
-Scanbook compares stable GitHub releases tagged `vX.Y.Z` or `X.Y.Z` with the
+Scanbook compares stable GitHub releases tagged `X.Y` or `X.Y.Z` (with an
+optional `v` prefix) with the
 installed package. Until the first release, it uses the version in `main` on
 [GitHub](https://github.com/sohadutt/scanbook_py). A version bump is needed
 for a new update to appear.
@@ -219,6 +220,11 @@ In the browser, **Reviewed** counts approved words and matched rules across
 the entire book, including queued approvals. **OCR retries** tracks the
 background queue including cached results. A completed retry still needs a
 human decision. A separate indicator appears during **Save & rebuild**.
+
+The server terminal shows incoming requests, operation names, HTTP status codes
+and elapsed time, including time spent streaming responses. It also shows OCR,
+exports, update checks and errors. Request logs omit session tokens, query strings
+and request bodies. Keep the private startup link out of shared screenshots.
 
 The activity log includes timestamps, process IDs, paths, settings, cache hits,
 page processing, timings, retry counts, HTTP response codes, approvals, exports

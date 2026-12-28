@@ -10,14 +10,14 @@ from scanbook_ocr import updates
 SHA = "a" * 40
 
 
-@pytest.mark.parametrize("release", [True, False])
+@pytest.mark.parametrize("release", ["v0.10.0", "0.10", "v0.10", None])
 def test_version_check_pins_project_metadata(monkeypatch, release):
     def remote(url, accept=None):
         if url.endswith("/releases/latest"):
             if release:
-                return json.dumps({"tag_name": "v0.10.0"})
+                return json.dumps({"tag_name": release})
             raise HTTPError(url, 404, "No release", {}, None)
-        if url.endswith("/commits/" + ("v0.10.0" if release else "main")):
+        if url.endswith("/commits/" + (release or "main")):
             return SHA
         assert url.endswith(f"/{SHA}/pyproject.toml")
         return '[project]\nname="scanbook-ocr"\nversion="0.10.0"'

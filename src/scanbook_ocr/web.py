@@ -8,12 +8,43 @@ import webbrowser
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from time import monotonic
 from urllib.parse import quote, unquote, urlsplit
 
-from .activity import listen, log
+from . import __version__
+from .activity import listen, log, server_activity
 from .library import Library, book_id
 from .settings import generate
 from .updates import Updates
+
+
+def route_label(path, prefix):
+    """Name known operations without exposing session tokens, IDs or query strings."""
+    if not path.startswith(prefix):
+        return "unknown"
+    route = path[len(prefix) :].partition("?")[0]
+    action, _, tail = route.partition("/")
+    if action == "review":
+        action = tail.partition("/")[2].partition("/")[0]
+        if action in {"book", "items", "priority", "progress", "scan", "suggest", "save"}:
+            return f"review/{action}"
+        return "review"
+    if action in {
+        "version.js",
+        "version",
+        "books",
+        "config",
+        "detect",
+        "cover",
+        "download",
+        "check-update",
+        "update",
+        "import",
+        "open",
+        "rebuild",
+    }:
+        return action
+    return "unknown" if route else "library"
 
 
 def handler(library, prefix, updates):
@@ -25,9 +56,41 @@ def handler(library, prefix, updates):
         def log_message(self, *args):
             """Suppress the standard access log because it contains the private URL."""
 
+        def handle_one_request(self):
+            """Time the whole response, including streamed downloads and book preparation."""
+            self.status_code = None
+            self.started = monotonic()
+            self.operation = "unknown"
+            try:
+                super().handle_one_request()
+            except ConnectionError:
+                log.warning("Client disconnected during %s", self.operation)
+            finally:
+                if self.status_code is not None:
+                    log.info(
+                        "%s → %s (%.0f ms)",
+                        self.operation,
+                        self.status_code,
+                        (monotonic() - self.started) * 1000,
+                    )
+
+        def parse_request(self):
+            """Announce requests before reading uploads or starting long-running jobs."""
+            self.started = monotonic()
+            if not super().parse_request():
+                return False
+            method = (
+                self.command
+                if self.command in {"GET", "POST", "HEAD", "PUT", "DELETE", "OPTIONS", "PATCH"}
+                else "OTHER"
+            )
+            self.operation = f"{method} {route_label(self.path, prefix)}"
+            log.info("→ %s", self.operation)
+            return True
+
         def log_request(self, code="-", size="-"):
-            """Record status without including request paths or bodies."""
-            log.debug("Review HTTP %s status=%s", self.command, code)
+            """Remember the response status until the last byte has been sent."""
+            self.status_code = code
 
         def send(self, data, mime="application/json", status=200):
             """Send uncached JSON or binary content for this session."""
@@ -221,6 +284,7 @@ def serve(options, dictionary, *, root, browser=True):
     """Start a library with one active review and a private session URL."""
     prefix = f"/{secrets.token_urlsafe(20)}/"
     with (
+        server_activity(),
         closing(Library(root, options, dictionary)) as library,
         closing(Updates()) as updates,
         HTTPServer(("127.0.0.1", 0), handler(library, prefix, updates)) as server,
@@ -230,7 +294,10 @@ def serve(options, dictionary, *, root, browser=True):
             url += f"?open={book_id(library.initial)}"
         log.info("Review server listening on loopback port %d", server.server_port)
         count = len(library.books)
-        print(f"Scanbook · {count} {'book' if count == 1 else 'books'}\n{url}", flush=True)
+        print(
+            f"Scanbook v{__version__} · {count} {'book' if count == 1 else 'books'}\n{url}",
+            flush=True,
+        )
         print("Press Ctrl+C to stop.", flush=True)
         if browser and sys.stdout.isatty():
             webbrowser.open(url)

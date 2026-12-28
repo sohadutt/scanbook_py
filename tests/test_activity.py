@@ -1,8 +1,44 @@
 import sys
+from http.client import HTTPConnection
+from http.server import HTTPServer
+from types import SimpleNamespace
 
 import pytest
 
-from scanbook_ocr.activity import log, session, track
+from scanbook_ocr.activity import log, server_activity, session, track
+from scanbook_ocr.web import handler
+
+
+def test_server_terminal_and_log_redact_requests(tmp_path, capsys):
+    path = tmp_path / "server.log"
+    library = SimpleNamespace(catalog=list, studio=None, token=None)
+    previous = list(log.handlers)
+    with (
+        session(path),
+        server_activity(),
+        HTTPServer(("127.0.0.1", 0), handler(library, "/private-token/", None)) as server,
+    ):
+        for method, route, status in [
+            ("GET", "books?secret-query", 200),
+            ("GET", "review/secret-id/scan/23", 409),
+            ("POST", "config/secret-book", 403),
+        ]:
+            client = HTTPConnection(*server.server_address, timeout=2)
+            client.request(
+                method, "/private-token/" + route, "private-body" if method == "POST" else None
+            )
+            server.handle_request()
+            assert client.getresponse().status == status
+            client.close()
+        log.info("Imported test\x1b[31m.pdf")
+    terminal = capsys.readouterr().err
+    assert "\x1b" not in terminal
+    assert log.handlers == previous
+    for text in (terminal, path.read_text()):
+        assert "GET books → 200" in text and " ms)" in text
+        assert "GET review/scan → 409" in text
+        assert "POST config → 403" in text
+        assert "private-" not in text and "secret-" not in text
 
 
 def test_progress_and_session_log(tmp_path, capsys, monkeypatch):
