@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPException
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -93,6 +94,10 @@ def install(revision):
         if run("git", "status", "--porcelain", "--untracked-files=normal", cwd=ROOT):
             raise ValueError("Local changes detected. Commit or stash them before updating.")
         run("git", "fetch", "--no-tags", PROJECT + ".git", revision, cwd=ROOT)
+        try:
+            run("git", "merge-base", "--is-ancestor", "HEAD", revision, cwd=ROOT)
+        except subprocess.CalledProcessError as exc:
+            raise ValueError("This checkout cannot fast-forward to the update.") from exc
         run("git", "merge", "--ff-only", "--no-overwrite-ignore", revision, cwd=ROOT)
         return "uv run scanbook"
     if (
@@ -138,7 +143,7 @@ class Updates:
             return dict(info, checking=True)
         try:
             return info | self.check.result()
-        except (OSError, ValueError, TypeError, KeyError) as exc:
+        except (OSError, HTTPException, ValueError, TypeError, KeyError) as exc:
             log.warning("Update check failed: %s", type(exc).__name__)
             return dict(
                 info, error="Could not verify the latest version. Check your connection and retry."

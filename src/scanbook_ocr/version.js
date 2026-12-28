@@ -55,7 +55,7 @@
       install.textContent = `Update to v${data.latest}`;
       message.textContent = `Version ${data.latest} is available. Save work in all tabs before updating. A restart is required.`;
     } else {
-      message.textContent = `You're up to date. Latest published version: v${data.latest}.`;
+      message.textContent = `You're up to date. Latest version on GitHub: v${data.latest}.`;
     }
   }
   async function load(action) {

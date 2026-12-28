@@ -40,6 +40,24 @@ from a checkout. If your platform lacks a `tesserocr` wheel, install Tesseract,
 Leptonica development headers and `pkg-config` before installing the package.
 On macOS these are available via `brew install tesseract leptonica pkg-config`.
 
+### Version and updates
+
+Click the version beside **Scanbook** in the library or proofreading screen to
+see the running version and **Check for updates**. The app checks GitHub once
+per web session in the background. It sends no book data. Offline, the running
+version remains visible. You can also run `scanbook --version`.
+
+Scanbook compares stable GitHub releases tagged `vX.Y.Z` or `X.Y.Z` with the
+installed package. Until the first release, it uses the version in `main` on
+[GitHub](https://github.com/sohadutt/scanbook_py). A version bump is needed
+for a new update to appear.
+
+When **Update** appears, save your work in all tabs, review the linked changes
+and confirm installation. The updater supports `uv tool` installs and clean
+`main` checkouts that can fast-forward. Other installations need their original
+package manager. After installation, stop the server with Ctrl+C and restart it
+using the command shown in the dialog.
+
 ### Open your books
 
 From the project directory, run:
