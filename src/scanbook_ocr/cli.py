@@ -5,8 +5,9 @@ import json
 import sys
 from pathlib import Path
 
-from scanbook_ocr import convert
+from scanbook_ocr import __version__, convert
 from scanbook_ocr.activity import log, session
+from scanbook_ocr.settings import ensure_config
 
 
 def discover(root):
@@ -102,6 +103,8 @@ def main():
         epilog="""Examples:
   scanbook                   Open the library in your browser
   scanbook list              Show book numbers and paths
+  scanbook config            Create missing JSON files for all books
+  scanbook config 2          Create settings for book 2
   scanbook review 1          Open the first book for proofreading
   scanbook review night      Open a book by name
   scanbook convert book.pdf  Export EPUB, Markdown and searchable PDF""",
@@ -112,6 +115,7 @@ def main():
         nargs="?",
         help="PDF to convert, book name or number to proofread, or library folder.",
     )
+    parser.add_argument("-V", "--version", action="version", version=f"Scanbook {__version__}")
     parser.add_argument("--list", action="store_true", help="List available books (alias: list)")
     parser.add_argument(
         "--no-browser", action="store_true", help="Print the local URL without launching a browser"
@@ -146,7 +150,11 @@ def main():
     )
     parser.add_argument("--no-progress", action="store_true", help="Hide terminal progress")
     argv = sys.argv[1:]
-    command = argv.pop(0) if argv and argv[0] in {"list", "review", "convert", "library"} else None
+    command = (
+        argv.pop(0)
+        if argv and argv[0] in {"list", "review", "convert", "library", "config"}
+        else None
+    )
     args = parser.parse_args(argv)
     if command == "convert" and (not args.source or args.source.suffix.lower() != ".pdf"):
         parser.error("Use scanbook convert PATH.pdf")
@@ -156,9 +164,33 @@ def main():
     progress = not vars(args).pop("no_progress")
     try:
         with session(path, progress=progress):
-            run(args)
+            if command == "config":
+                configure(args)
+            else:
+                run(args)
     except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
         parser.error(str(error))
+
+
+def configure(args):
+    """Create settings for one named book, one directory or the full library."""
+    if not args.source or args.source.is_dir():
+        root = library_root(args.source)
+        sources = discover(root) if root.exists() else []
+    else:
+        sources = [args.source if args.source.is_file() else choose_book(args.source, False)]
+    if not sources:
+        raise ValueError("No source PDFs found")
+    for source in sources:
+        options = argparse.Namespace(**vars(args))
+        options.source = source
+        review_defaults(options)
+        path = source.with_suffix(".json")
+        exists = path.exists()
+        config = ensure_config(source, vars(options))
+        print(
+            f"{'Kept' if exists else 'Created'} {path} · {len(config.get('chapters', []))} chapters"
+        )
 
 
 def run(args):
@@ -192,6 +224,10 @@ def run(args):
         return
     if args.config:
         args.config = json.loads(args.config.read_text(encoding="utf8"))
+    else:
+        options = vars(args).copy()
+        options["cache"] = args.cache or (args.output or args.source.parent) / ".scanbook"
+        args.config = ensure_config(args.source, options)
     if dictionary:
         raise ValueError("--dictionary requires --proofread")
     for path in convert(**vars(args)):

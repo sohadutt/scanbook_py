@@ -26,6 +26,7 @@ def test_import_review_switch_and_download(library):
     assert not library.catalog()
     first = document("One")
     key = library.add("Night.pdf", BytesIO(first), len(first))
+    assert json.loads(library.books[key].with_suffix(".json").read_text())["title"] == "Night"
     second = document("Two")
     other = library.add("Day.pdf", BytesIO(second), len(second))
     assert len(library.catalog()) == 2
@@ -69,3 +70,25 @@ def test_invalid_config_does_not_break_other_books(library):
     with pytest.raises(json.JSONDecodeError):
         library.open(other)
     assert library.token == token
+
+
+def test_settings_draft_validation_and_stale_edits(library):
+    path = library.root / "A_book.pdf"
+    path.write_bytes(document("Sample"))
+    (entry,) = library.catalog()
+    key = entry["id"]
+    assert not entry["configured"]
+    original = library.configuration(key)
+    assert original["revision"] is None
+    config = json.loads(original["text"])
+    assert config["title"] == "A book" and config["locale"] == "en"
+    config["corrections"] = {"all": {"typo": "word"}}
+    saved = library.update_config(key, {"config": config, "revision": None})
+    with pytest.raises(ValueError, match="changed elsewhere"):
+        library.update_config(key, {"config": config, "revision": None})
+    with pytest.raises(ValueError, match="Page numbers"):
+        library.update_config(
+            key, {"config": {**config, "start": 2}, "revision": saved["revision"]}
+        )
+    assert library.configuration(key) == saved
+    assert library.settings(key)["config"] == config

@@ -12,6 +12,7 @@ import pymupdf as pdf
 from .activity import log, track
 from .cli import discover, review_defaults
 from .convert import convert
+from .settings import ensure_config, generate, save_config
 from .studio import Studio
 
 FORMATS = {"epub": ".epub", "markdown": ".md", "pdf": "_searchable.pdf", "report": ".review.tsv"}
@@ -62,11 +63,8 @@ class Library:
                 if not doc.is_pdf or doc.needs_pass or not len(doc):
                     raise ValueError("Select an unlocked PDF with at least one page.")
             folder.mkdir(mode=0o700)
-            try:
-                target.hardlink_to(tmp.name)
-            except OSError:
-                folder.rmdir()
-                raise
+            target.hardlink_to(tmp.name)
+            ensure_config(target, self.options)
         self.refresh()
         log.info("Imported %s", target)
         return book_id(target)
@@ -84,6 +82,34 @@ class Library:
         if args.config:
             args.config = json.loads(args.config.read_text(encoding="utf8"))
         return vars(args)
+
+    def configuration(self, key):
+        """Return a JSON editor draft and a revision for stale-write detection."""
+        source = self.books[key]
+        path = source.with_suffix(".json")
+        if not path.exists():
+            return {
+                "text": json.dumps(
+                    generate(source, self.settings(key)), ensure_ascii=False, indent=2
+                ),
+                "revision": None,
+            }
+        data = path.read_bytes()
+        return {"text": data.decode("utf8"), "revision": hashlib.sha256(data).hexdigest()}
+
+    def update_config(self, key, payload):
+        """Reject concurrent changes and make the next review reload the new settings."""
+        if not isinstance(payload, dict) or "config" not in payload or "revision" not in payload:
+            raise ValueError("Expected a configuration and its revision")
+        if self.configuration(key)["revision"] != payload["revision"]:
+            raise ValueError("Settings changed elsewhere. Close and reopen the editor.")
+        source = self.books[key]
+        save_config(source, payload["config"], create=payload["revision"] is None)
+        if self.initial and source == self.initial.resolve():
+            self.options["config"] = payload["config"]
+        if self.active == key:
+            self.close()
+        return self.configuration(key)
 
     def exports(self, key, options):
         """Restrict downloads to known edition files in the output folder."""
@@ -107,6 +133,7 @@ class Library:
                 "folder": path.parent.name,
                 "exports": [],
                 "saved": False,
+                "configured": path.with_suffix(".json").is_file(),
             }
             try:
                 options = self.settings(key)
@@ -139,9 +166,13 @@ class Library:
             scale = min(300 / rect.width, 380 / rect.height, 2)
             return page.get_pixmap(matrix=pdf.Matrix(scale, scale), clip=rect).tobytes("jpeg")
 
-    def open(self, key):
+    def open(self, key, *, rebuild=False):
         """Prepare one book and replace the previous session only after success."""
         options = self.settings(key)
+        if options["config"] is None:
+            options["config"] = ensure_config(self.books[key], options)
+        if rebuild:
+            options["force"] = True
         log.info("Opening book %s", self.books[key])
         studio = Studio(*(options[k] for k in ("source", "language", "dpi", "tessdata")))
         try:

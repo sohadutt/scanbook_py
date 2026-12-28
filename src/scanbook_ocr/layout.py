@@ -23,6 +23,24 @@ class Line:
         return " ".join(word[2] for word in self.words)
 
 
+def heading_pair(width, height, lines):
+    """Identify a compact title and byline above single-column prose."""
+    if len(lines) < 3:
+        return False
+    title, author = lines[:2]
+    return (
+        0.03 * height <= author.y - title.y <= 0.075 * height
+        and author.width < 0.5 * width
+        and all(
+            0.04 * height < line.y < 0.2 * height
+            and line.width < 0.66 * width
+            and abs((line.x + line.width / 2) / width - 0.5) < 0.09
+            and any(c.isalpha() for c in line.text)
+            for line in (title, author)
+        )
+    )
+
+
 def parse(path, chapter):
     """Read cached word boxes and match chapter labels inside the header region."""
     lines = []
@@ -40,10 +58,16 @@ def parse(path, chapter):
         raise ValueError(f"Invalid OCR cache: {path}")
     lines = [line for line in lines if line.words]
     if chapter:
+        if chapter.get("centered") and chapter.get("author") and heading_pair(width, height, lines):
+            for line, key in zip(lines[:2], ("title", "author")):
+                line.words = [(line.x, line.width, chapter[key], 100)]
+                line.heading = True
+            return width, height, lines
         candidates = [
             line
             for line in lines
-            if line.y < height * 0.25 and abs((line.x + line.width / 2) / width - 0.5) < 0.13
+            if (line.y < height * 0.25 or (line is lines[0] and line.text == chapter["title"]))
+            and abs((line.x + line.width / 2) / width - 0.5) < 0.13
         ]
         for key, top in (("title", 0.15), ("author", 0.215)):
             label = chapter.get(key)

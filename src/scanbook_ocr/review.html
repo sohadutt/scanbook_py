@@ -29,7 +29,7 @@ header a:hover{background:#28574d}
 button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #c6882d;outline-offset:2px}
 @media(max-width:680px){header{padding:14px 16px}header strong{display:none}#book{order:3;flex-basis:100%}main{margin:20px auto}#filter{width:100%}#search{flex-basis:45%}#approve{width:100%}footer button{font-size:14px;padding:8px}#progress{width:100%}}
 </style>
-<header><strong>Scanbook</strong><a id="library" href="../../">← Library</a>
+<header><strong>Scanbook</strong><button id="appVersion" title="Version and updates">Version</button><a id="library" href="../../">← Library</a>
 <select id="book" aria-label="Switch book" disabled><option>Loading books…</option></select>
 <button id="save" disabled>Save &amp; rebuild</button></header>
 <main>
@@ -205,4 +205,5 @@ async function loadBook(){
 }
 loadBook().catch(e=>{$('message').textContent=e.message});
 </script>
+<script src="../../version.js"></script>
 </html>

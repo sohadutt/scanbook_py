@@ -12,9 +12,11 @@ from urllib.parse import quote, unquote, urlsplit
 
 from .activity import listen, log
 from .library import Library, book_id
+from .settings import generate
+from .updates import Updates
 
 
-def handler(library, prefix):
+def handler(library, prefix, updates):
     """Bind a private URL and edition to the local request handler."""
 
     class ReviewHandler(BaseHTTPRequestHandler):
@@ -53,9 +55,20 @@ def handler(library, prefix):
             try:
                 if not route:
                     return self.page("library.html")
+                if route == "version.js":
+                    return self.send(
+                        Path(__file__).with_name("version.js").read_bytes(),
+                        "text/javascript; charset=utf-8",
+                    )
+                if route == "version":
+                    return self.send(updates.status())
                 if route == "books":
                     return self.send(library.catalog())
                 action, _, key = route.partition("/")
+                if action == "config" and key in library.books:
+                    return self.send(library.configuration(key))
+                if action == "detect" and key in library.books:
+                    return self.send(generate(library.books[key], library.settings(key)))
                 if action == "cover" and key in library.books:
                     return self.send(library.cover(key), "image/jpeg")
                 if action == "download":
@@ -135,7 +148,7 @@ def handler(library, prefix):
                     )
             self.send_error(404)
 
-        def open_book(self, key):
+        def open_book(self, key, rebuild=False):
             """Stream actual preparation counts before returning the review address."""
             self.send_response(200)
             self.send_header("Content-Type", "application/x-ndjson")
@@ -147,7 +160,7 @@ def handler(library, prefix):
 
             try:
                 with listen(lambda stage, done, total: emit(stage=stage, done=done, total=total)):
-                    token = library.open(key)
+                    token = library.open(key, rebuild=rebuild)
                 emit(url=f"review/{token}/")
             except ConnectionError:
                 log.info("Browser disconnected during preparation")
@@ -161,17 +174,28 @@ def handler(library, prefix):
                 return self.send_error(403)
             route = self.path[len(prefix) :]
             try:
+                if route == "check-update":
+                    return self.send(updates.status(refresh=True))
+                if route == "update":
+                    return self.send(updates.apply(self.headers.get("X-Revision")))
                 if route == "import":
                     name = unquote(self.headers.get("X-Filename", ""))
                     size = int(self.headers.get("Content-Length", 0))
                     return self.send({"id": library.add(name, self.rfile, size)})
-                if route.startswith("open/"):
-                    key = route[5:]
+                if route.startswith("config/") and route[7:] in library.books:
+                    size = int(self.headers.get("Content-Length", 0))
+                    if not 0 < size <= 4_000_000:
+                        raise ValueError("Expected settings up to 4 MB")
+                    return self.send(
+                        library.update_config(route[7:], json.loads(self.rfile.read(size)))
+                    )
+                if route.startswith(("open/", "rebuild/")):
+                    key = route.split("/", 1)[1]
                     if key not in library.books:
                         return self.send(
                             {"error": "Book unavailable. Refresh your library."}, status=404
                         )
-                    return self.open_book(key)
+                    return self.open_book(key, rebuild=route.startswith("rebuild/"))
                 if not library.studio or route != f"review/{library.token}/save":
                     return self.send(
                         {"error": "Another book was opened. Reopen this one before saving."},
@@ -198,7 +222,8 @@ def serve(options, dictionary, *, root, browser=True):
     prefix = f"/{secrets.token_urlsafe(20)}/"
     with (
         closing(Library(root, options, dictionary)) as library,
-        HTTPServer(("127.0.0.1", 0), handler(library, prefix)) as server,
+        closing(Updates()) as updates,
+        HTTPServer(("127.0.0.1", 0), handler(library, prefix, updates)) as server,
     ):
         url = f"http://127.0.0.1:{server.server_port}{prefix}"
         if library.initial:

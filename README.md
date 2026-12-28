@@ -85,7 +85,7 @@ uv run scanbook books/night/night.pdf -l eng -o books/night/output
 ```text
 books/night/
 ├── night.pdf                  original input, never rewritten
-├── night.json                 optional settings you supply
+├── night.json                 automatically generated book settings
 └── output/
     ├── night.epub             reflowable EPUB 3 with navigation and NCX
     ├── night.md               UTF-8 paragraphs, page markers and chapter links
@@ -98,18 +98,28 @@ The EPUB embeds its own images and fonts. Send just the `.epub` to your reader.
 
 ### Add chapter titles, authors, and artwork
 
-Copy [examples/book.json](examples/book.json) and edit it to match your PDF.
-The example needs at least seven pages. Proofreading finds the matching JSON
-automatically. For direct PDF conversion, pass `--config` as shown below.
-The second run below replaces all three exports; save any manual
-edits elsewhere first.
+Scanbook creates a matching UTF-8 JSON file beside the PDF on import, first
+review or CLI conversion. Existing settings are reused. To prepare settings
+without converting, use one of these commands:
 
 ```sh
-cp examples/book.json books/night/night.json
-# Edit books/night/night.json before running this command.
-uv run scanbook books/night/night.pdf -l eng \
-  --config books/night/night.json -o books/night/output --force
+uv run scanbook config          # Generate missing settings across the library
+uv run scanbook config 2        # Use the number from scanbook list
+uv run scanbook config night -l eng
 ```
+
+In the library, select a book and click **Create settings** or **Book settings**.
+Edit the title, EPUB language, cover, page ranges and chapters. **Find missing
+chapters** suggests PDF bookmarks and repeated title/byline layouts from an
+existing matching OCR cache. For a new scan, run proofreading first to populate
+the cache. Check the suggestions before saving. OCR can misread names and miss
+stories. **Edit JSON** also exposes correction rules and **Download JSON** saves
+a portable copy of your draft.
+
+**Save settings** updates the JSON only. **Save & rebuild** replaces the existing
+exports using the new settings and saved approvals. Back up manual export edits
+before rebuilding. Use `--config FILE` for a separate configuration instead of
+the adjacent file. See [examples/book.json](examples/book.json) for a sample.
 
 All page references are **one-based positions in the PDF viewer**. Count the
 cover and preliminary pages. A two-page spread stored as one PDF page counts
@@ -141,10 +151,10 @@ For example:
 }
 ```
 
-Use `"centered": true` on a chapter **only** when a scan has a centered title
-and byline about 15% and 21.5% down the opening page. This option replaces
-central OCR in the top quarter with the supplied text. Check the opening page
-for lost body text if the layout differs.
+Use `"centered": true` only for a centered title and byline. Scanbook first
+checks for two short centered opening lines. Otherwise it uses positions about
+15% and 21.5% down the page and removes remaining central OCR in the top
+quarter. Check the opening page for lost body text if the layout differs.
 
 Without chapters or bookmarks the EPUB groups pages in blocks of 25. The tool
 does not infer a verified index from a printed contents page. Review headings,
@@ -153,7 +163,7 @@ authors and page positions before sharing an edition.
 ## Command reference
 
 ```text
-scanbook [library|list|review|convert] [SOURCE] [--list] [--no-browser]
+scanbook [library|list|config|review|convert] [SOURCE] [--list] [--no-browser]
          [-o DIR] [-l LANGUAGE] [-j WORKERS] [--config FILE]
          [--ocr auto|always|never] [--dpi DPI] [--cache DIR]
          [--tessdata DIR] [--review] [--proofread] [--dictionary FILE] [--force]
@@ -168,7 +178,7 @@ scanbook [library|list|review|convert] [SOURCE] [--list] [--no-browser]
 | `-o`, `--output` | source directory | Create this directory and write all three exports there. |
 | `-l`, `--language` | `ben` | Tesseract code, e.g. `eng` or `ben+eng`. |
 | `-j`, `--workers` | `4` | Number of OCR processes, from 1 to 32. |
-| `--config` | none | UTF-8 JSON file as described above. |
+| `--config` | matching JSON beside PDF | Use an explicit UTF-8 JSON configuration. |
 | `--ocr` | `auto` | Select which pages need OCR. |
 | `--dpi` | `200` | Rendering resolution, from 72 to 600. |
 | `--cache` | `OUTPUT/.scanbook` | Directory for reusable per-page TSV data. |
@@ -403,6 +413,7 @@ workflow runs the OCR test as well. Build artifacts go to `dist/`.
 | `src/scanbook_ocr/proofread.py` | OCR corrections and review rows |
 | `src/scanbook_ocr/studio.py` | Word crops, OCR retries, vocabulary and saved approvals |
 | `src/scanbook_ocr/library.py`, `library.html` | Book discovery, import, selection and downloads |
+| `src/scanbook_ocr/settings.py` | Book JSON generation, chapter suggestions and validated saves |
 | `src/scanbook_ocr/web.py`, `review.html` | Local server and proofreading interface |
 | `src/scanbook_ocr/reader.py` | EPUB packaging, images, typography and navigation |
 | `tests/` | Generated fixtures and conversion checks |

@@ -111,8 +111,8 @@ def recognize(number):
         raise RuntimeError(f"OCR failed on PDF page {number}: {exc}") from exc
 
 
-def scan(source, numbers, *, language, directory, dpi, workers, cache, progress=None):
-    """Reuse valid cached pages and report uncached pages as workers finish them."""
+def cache_folder(source, language, directory, dpi, cache):
+    """Identify the page cache for exactly this PDF, model and rendering setup."""
     signature = (
         1,
         digest(source),
@@ -121,7 +121,12 @@ def scan(source, numbers, *, language, directory, dpi, workers, cache, progress=
         dpi,
         tesserocr.__version__,
     )
-    folder = cache / hashlib.sha256(repr(signature).encode()).hexdigest()
+    return cache / hashlib.sha256(repr(signature).encode()).hexdigest()
+
+
+def scan(source, numbers, *, language, directory, dpi, workers, cache, progress=None):
+    """Reuse valid cached pages and report uncached pages as workers finish them."""
+    folder = cache_folder(source, language, directory, dpi, cache)
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     pending = [n for n in numbers if not (folder / f"{n}.tsv").is_file()]
     log.info("OCR cache %s: %d hits, %d pending", folder, len(numbers) - len(pending), len(pending))
