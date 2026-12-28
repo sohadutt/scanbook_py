@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "scanbook-ocr"
-version = "0.1.0"
+version = "0.2.0"
 description = "Local multilingual book OCR to reflowable EPUB, Markdown and searchable PDF"
 requires-python = ">=3.15"
 license = "AGPL-3.0-only"

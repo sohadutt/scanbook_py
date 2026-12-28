@@ -29,6 +29,24 @@ def test_version_check_pins_project_metadata(monkeypatch, release):
     assert not updates.latest()["available"]
 
 
+def test_mismatched_release_explains_versions_and_blocks_install(monkeypatch):
+    responses = iter([
+        '{"tag_name":"0.2"}',
+        SHA,
+        '[project]\nname="scanbook-ocr"\nversion="0.1.0"',
+    ])
+    monkeypatch.setattr(updates, "read_remote", lambda *args: next(responses))
+    monkeypatch.setattr(updates, "__version__", "0.0.9")
+    with closing(updates.Updates()) as service:
+        service.check = Future()
+        service.check.set_result(updates.latest())
+        info = service.status()
+        assert "release 0.2 declares package version 0.1.0" in info["error"]
+        assert not info["available"] and "revision" not in info
+        with pytest.raises(ValueError, match="Update unavailable"):
+            service.apply(SHA)
+
+
 def test_offline_check_keeps_current_version():
     with closing(updates.Updates()) as service:
         service.check = Future()

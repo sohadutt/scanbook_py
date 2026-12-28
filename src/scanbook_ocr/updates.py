@@ -56,14 +56,16 @@ def latest():
     )
     project = tomllib.loads(data)["project"]
     version = Version(project["version"])
-    if (
-        project["name"] != "scanbook-ocr"
-        or version.is_prerelease
-        or version.local
-        or (release is not None and Version(ref) != version)
-    ):
+    if project["name"] != "scanbook-ocr" or version.is_prerelease or version.local:
         raise ValueError("Release metadata does not match the package")
     link = f"{PROJECT}/releases/tag/{ref}" if release else f"{PROJECT}/commit/{sha}"
+    if release is not None and Version(ref) != version:
+        message = (
+            f"GitHub release {ref} declares package version {version}. "
+            "Updates are disabled until a matching release is published."
+        )
+        log.warning("%s", message)
+        return {"link": link, "error": message, "available": False}
     available = version > Version(__version__)
     log.info("GitHub %s: v%s · %s", ref, version, "update available" if available else "up to date")
     return {

@@ -51,7 +51,10 @@ Scanbook compares stable GitHub releases tagged `X.Y` or `X.Y.Z` (with an
 optional `v` prefix) with the
 installed package. Until the first release, it uses the version in `main` on
 [GitHub](https://github.com/sohadutt/scanbook_py). A version bump is needed
-for a new update to appear.
+for a new update to appear. Before publishing a release, bump `version` in
+`pyproject.toml`, run `uv sync`, and commit both `pyproject.toml` and `uv.lock`.
+Tag that commit with the matching version (for example, `v0.2.0` for `0.2.0`).
+Scanbook blocks installation if the tag and package version disagree.
 
 When **Update** appears, save your work in all tabs, review the linked changes
 and confirm installation. The updater supports `uv tool` installs and clean
