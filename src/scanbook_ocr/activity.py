@@ -14,6 +14,17 @@ from tqdm import tqdm
 log = logging.getLogger("scanbook_ocr")
 log.addHandler(logging.NullHandler())
 _interactive = ContextVar("scanbook_progress", default=None)
+_listener = ContextVar("scanbook_listener", default=None)
+
+
+@contextmanager
+def listen(callback):
+    """Forward stage updates only to the browser opening the current book."""
+    token = _listener.set(callback)
+    try:
+        yield
+    finally:
+        _listener.reset(token)
 
 
 @contextmanager
@@ -61,6 +72,10 @@ def track(items, stage, total, unit="page"):
         return
     mode = _interactive.get()
     start = monotonic()
+    listener = _listener.get()
+    last = start
+    if listener:
+        listener(stage, 0, total)
     log.info("%s started: %d %s(s)", stage, total, unit)
     step = max(1, (total + 3) // 4)
     with tqdm(
@@ -69,6 +84,9 @@ def track(items, stage, total, unit="page"):
         for done, item in enumerate(items, 1):
             yield item
             bar.update()
+            if listener and (done == total or monotonic() - last >= 0.15):
+                listener(stage, done, total)
+                last = monotonic()
             if done % step == 0 or done == total:
                 log.info("%s: %d/%d (%.2fs)", stage, done, total, monotonic() - start)
                 if mode is False:

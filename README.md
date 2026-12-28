@@ -48,17 +48,28 @@ From the project directory, run:
 uv run scanbook
 ```
 
-Scanbook finds PDFs in `books/` and its immediate subfolders. With one book
-it opens proofreading directly. With several it offers a numbered choice.
-You can also run from a book folder, or choose one by name:
+The browser opens a searchable library of PDFs in `books/` and its immediate
+subfolders. **Add PDF** copies a local PDF (up to 1 GB) into a new book folder.
+Select a title to preview the cover, see its page count, and download available
+editions. **Start proofreading** prepares the selected book and shows progress.
+Use **Refresh** after adding PDFs outside the app.
+
+During proofreading, switch titles with the book menu or return to **Library**.
+Save pending approvals before switching. Each server supports one active review;
+opening another book invalidates older review tabs to prevent misplaced edits.
+Use the terminal shortcuts to go straight to a book or convert a PDF:
 
 ```sh
 uv run scanbook list
-uv run scanbook night
+uv run scanbook review 1
+uv run scanbook review night
+uv run scanbook library /path/to/books
+uv run scanbook convert books/night/night.pdf -l eng -o books/night/output
 ```
 
-The folders are the library. Adding, moving or removing a book requires no
-registration. Files ending in `_searchable.pdf` are excluded from discovery.
+`scanbook night` remains a shortcut for `scanbook review night`. Numbers follow
+the current `list` order. Files ending in `_searchable.pdf` are excluded from
+discovery. Use `--no-browser` to print the local URL without launching a browser.
 
 ## Keep one folder per book
 
@@ -142,7 +153,8 @@ authors and page positions before sharing an edition.
 ## Command reference
 
 ```text
-scanbook [SOURCE] [--list] [-o DIR] [-l LANGUAGE] [-j WORKERS] [--config FILE]
+scanbook [library|list|review|convert] [SOURCE] [--list] [--no-browser]
+         [-o DIR] [-l LANGUAGE] [-j WORKERS] [--config FILE]
          [--ocr auto|always|never] [--dpi DPI] [--cache DIR]
          [--tessdata DIR] [--review] [--proofread] [--dictionary FILE] [--force]
          [--log FILE] [--no-progress]
@@ -150,7 +162,8 @@ scanbook [SOURCE] [--list] [-o DIR] [-l LANGUAGE] [-j WORKERS] [--config FILE]
 
 | Argument | Default | Use |
 | --- | --- | --- |
-| `SOURCE` | discover books | Book name or directory for proofreading, or an unlocked PDF for conversion. Quote paths with spaces. |
+| `SOURCE` | discover books | Book name or number for proofreading, library folder, or unlocked PDF for conversion. Quote paths with spaces. |
+| `--no-browser` | off | Print the local web address without opening a browser. |
 | `--list` | off | List discovered PDFs and exit. Also available as `scanbook list`. |
 | `-o`, `--output` | source directory | Create this directory and write all three exports there. |
 | `-l`, `--language` | `ben` | Tesseract code, e.g. `eng` or `ben+eng`. |
@@ -161,7 +174,7 @@ scanbook [SOURCE] [--list] [-o DIR] [-l LANGUAGE] [-j WORKERS] [--config FILE]
 | `--cache` | `OUTPUT/.scanbook` | Directory for reusable per-page TSV data. |
 | `--tessdata` | see below | Directory containing `.traineddata` files. |
 | `--review` | off | Write `SOURCE_STEM.review.tsv` beside the three exports. |
-| `--proofread` | off | Start a local browser interface after conversion. |
+| `--proofread` | off | Open a PDF directly for review, equivalent to `scanbook review FILE.pdf`. |
 | `--dictionary` | none | Add a whitespace-separated UTF-8 word list to the proofreading vocabulary. |
 | `--force` | off | Allow replacing existing exports, including manual edits. |
 | `--log` | `~/.cache/scanbook/scanbook.log` | Specify a different activity log. |
@@ -389,7 +402,8 @@ workflow runs the OCR test as well. Build artifacts go to `dist/`.
 | `src/scanbook_ocr/layout.py` | TSV parsing, paragraph grouping and PDF text placement |
 | `src/scanbook_ocr/proofread.py` | OCR corrections and review rows |
 | `src/scanbook_ocr/studio.py` | Word crops, OCR retries, vocabulary and saved approvals |
-| `src/scanbook_ocr/web.py`, `review.html` | Local review server and browser interface |
+| `src/scanbook_ocr/library.py`, `library.html` | Book discovery, import, selection and downloads |
+| `src/scanbook_ocr/web.py`, `review.html` | Local server and proofreading interface |
 | `src/scanbook_ocr/reader.py` | EPUB packaging, images, typography and navigation |
 | `tests/` | Generated fixtures and conversion checks |
 

@@ -2,18 +2,19 @@
 
 import json
 import secrets
+import shutil
 import sys
 import webbrowser
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from urllib.parse import quote, unquote, urlsplit
 
-from .activity import log, track
-from .convert import convert
-from .studio import Studio
+from .activity import listen, log
+from .library import Library, book_id
 
 
-def handler(studio, prefix, rebuild):
+def handler(library, prefix):
     """Bind a private URL and edition to the local request handler."""
 
     class ReviewHandler(BaseHTTPRequestHandler):
@@ -45,13 +46,65 @@ def handler(studio, prefix, rebuild):
             return self.headers.get("Host") == host and self.path.startswith(prefix)
 
         def do_GET(self):
-            """Serve review controls, progress, suggestions and highlighted scans."""
+            """Route trusted browser requests through the current book session."""
             if not self.allowed():
                 return self.send_error(404)
-            route = self.path[len(prefix) :]
+            route = urlsplit(self.path).path[len(prefix) :]
+            try:
+                if not route:
+                    return self.page("library.html")
+                if route == "books":
+                    return self.send(library.catalog())
+                action, _, key = route.partition("/")
+                if action == "cover" and key in library.books:
+                    return self.send(library.cover(key), "image/jpeg")
+                if action == "download":
+                    key, _, fmt = key.partition("/")
+                    if key in library.books:
+                        path = library.exports(key, library.settings(key)).get(fmt)
+                        if path:
+                            return self.download(path)
+                session = f"review/{library.token}/"
+                if not library.studio or not route.startswith(session):
+                    return self.send(
+                        {"error": "Session changed. Open the book again from the library."},
+                        status=409,
+                    )
+                return self.review(route[len(session) :], library.studio)
+            except (ValueError, RuntimeError, OSError, TypeError, ArithmeticError) as exc:
+                log.warning("Browser request failed: %s", type(exc).__name__)
+                return self.send({"error": str(exc)}, status=400)
+
+        def page(self, name):
+            """Load a packaged interface page."""
+            return self.send(
+                Path(__file__).with_name(name).read_bytes(), "text/html; charset=utf-8"
+            )
+
+        def download(self, path):
+            """Stream an edition without loading the entire PDF into memory."""
+            with path.open("rb") as stream:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(path.stat().st_size))
+                self.send_header(
+                    "Content-Disposition", f"attachment; filename*=UTF-8''{quote(path.name)}"
+                )
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                shutil.copyfileobj(stream, self.wfile)
+
+        def review(self, route, studio):
+            """Serve review controls, progress, suggestions and highlighted scans."""
             if not route:
+                return self.page("review.html")
+            if route == "book":
                 return self.send(
-                    Path(__file__).with_name("review.html").read_bytes(), "text/html; charset=utf-8"
+                    {
+                        "id": library.active,
+                        "title": (library.current["config"] or {}).get("title")
+                        or library.current["source"].stem,
+                    }
                 )
             if route == "items":
                 return self.send(
@@ -82,68 +135,84 @@ def handler(studio, prefix, rebuild):
                     )
             self.send_error(404)
 
+        def open_book(self, key):
+            """Stream actual preparation counts before returning the review address."""
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-ndjson")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+
+            def emit(**fields):
+                self.wfile.write((json.dumps(fields) + "\n").encode())
+
+            try:
+                with listen(lambda stage, done, total: emit(stage=stage, done=done, total=total)):
+                    token = library.open(key)
+                emit(url=f"review/{token}/")
+            except ConnectionError:
+                log.info("Browser disconnected during preparation")
+            except (ValueError, RuntimeError, OSError, TypeError, KeyError) as exc:
+                log.error("Book preparation failed: %s", type(exc).__name__)
+                emit(error=str(exc))
+
         def do_POST(self):
             """Save a batch of approvals and rebuild the selected edition."""
-            if (
-                not self.allowed()
-                or self.path != prefix + "save"
-                or self.headers.get("X-Review") != "1"
-            ):
+            if not self.allowed() or self.headers.get("X-Review") != "1":
                 return self.send_error(403)
+            route = self.path[len(prefix) :]
             try:
+                if route == "import":
+                    name = unquote(self.headers.get("X-Filename", ""))
+                    size = int(self.headers.get("Content-Length", 0))
+                    return self.send({"id": library.add(name, self.rfile, size)})
+                if route.startswith("open/"):
+                    key = route[5:]
+                    if key not in library.books:
+                        return self.send(
+                            {"error": "Book unavailable. Refresh your library."}, status=404
+                        )
+                    return self.open_book(key)
+                if not library.studio or route != f"review/{library.token}/save":
+                    return self.send(
+                        {"error": "Another book was opened. Reopen this one before saving."},
+                        status=409,
+                    )
                 size = int(self.headers.get("Content-Length", 0))
                 if not 0 < size <= 4_000_000:
                     raise ValueError("Invalid request size")
                 changes = json.loads(self.rfile.read(size))
                 if not isinstance(changes, dict) or not changes:
                     raise ValueError("No changes received")
-                studio.approve(changes)
-                rebuild()
-            except (ValueError, RuntimeError, OSError) as exc:
-                log.error("Review save failed: %s", type(exc).__name__)
+                library.studio.approve(changes)
+                library.rebuild()
+            except (ValueError, RuntimeError, OSError, TypeError, KeyError) as exc:
+                log.error("Book action failed: %s", type(exc).__name__)
                 return self.send({"error": str(exc)}, status=400)
             self.send({"saved": len(changes)})
 
     return ReviewHandler
 
 
-def serve(options, dictionary):
-    """Open the review server and retry uncached words between requests."""
-    with closing(
-        Studio(*(options[k] for k in ("source", "language", "dpi", "tessdata")))
-    ) as studio:
-        convert(**options, _proofreader=studio)
-        if not studio.items:
-            print("No flagged OCR words in this edition.")
-            return
-        studio.build(dictionary)
-        pending = studio.pending_retries()
-        prefix = f"/{secrets.token_urlsafe(20)}/"
-
-        def rebuild():
-            """Refresh all exports after explicit approval in the browser."""
-            log.info("Rebuilding reviewed edition")
-            convert(**{**options, "force": True})
-
-        with HTTPServer(("127.0.0.1", 0), handler(studio, prefix, rebuild)) as server:
-            url = f"http://127.0.0.1:{server.server_port}{prefix}"
-            log.info("Review server listening on loopback port %d", server.server_port)
-            print(f"Review {len(studio.items)} words: {url}", flush=True)
-            print("Press Ctrl+C to stop.", flush=True)
-            if sys.stdout.isatty():
-                webbrowser.open(url)
-            server.timeout = 0.005
-            try:
-                for item in track(pending, "Retrying OCR", len(pending), "word"):
-                    server.handle_request()
-                    try:
-                        if not item["done"]:
-                            studio.retry(item)
-                    except (RuntimeError, ValueError, OSError) as exc:
-                        studio.retry_progress["failed"] += 1
-                        log.warning("Retry failed on page %d: %s", item["page"], type(exc).__name__)
-                    studio.retry_progress["done"] += 1
-                log.info("Retry results: %s", studio.retry_progress)
-                server.serve_forever()
-            except KeyboardInterrupt:
-                log.info("Review server stopped")
+def serve(options, dictionary, *, root, browser=True):
+    """Start a library with one active review and a private session URL."""
+    prefix = f"/{secrets.token_urlsafe(20)}/"
+    with (
+        closing(Library(root, options, dictionary)) as library,
+        HTTPServer(("127.0.0.1", 0), handler(library, prefix)) as server,
+    ):
+        url = f"http://127.0.0.1:{server.server_port}{prefix}"
+        if library.initial:
+            url += f"?open={book_id(library.initial)}"
+        log.info("Review server listening on loopback port %d", server.server_port)
+        count = len(library.books)
+        print(f"Scanbook · {count} {'book' if count == 1 else 'books'}\n{url}", flush=True)
+        print("Press Ctrl+C to stop.", flush=True)
+        if browser and sys.stdout.isatty():
+            webbrowser.open(url)
+        try:
+            while True:
+                server.timeout = 0.01 if library.retries is not None else 1
+                server.handle_request()
+                library.retry_next()
+        except KeyboardInterrupt:
+            log.info("Review server stopped")

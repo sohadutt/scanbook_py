@@ -20,12 +20,13 @@ def library(tmp_path, monkeypatch):
     (book / "corrected").mkdir()
     (book / "corrected/night.edits.json").write_text("{}")
     options = {}
-    monkeypatch.setattr(web, "serve", lambda args, dictionary: options.update(args))
+    monkeypatch.setattr(web, "serve", lambda args, dictionary, **kw: options.update(args, **kw))
     return book, options
 
 
 @pytest.mark.parametrize(
-    "args", [[], ["night"], ["books/night"], ["books/night/night.pdf", "--proofread"]]
+    "args",
+    [["night"], ["review", "1"], ["review", "night"], ["books/night/night.pdf", "--proofread"]],
 )
 def test_resume(library, monkeypatch, args):
     book, options = library
@@ -55,11 +56,22 @@ def test_choose_book(library, monkeypatch, capsys):
     assert "sun.PDF" in listing and "night.pdf" in listing and "_searchable" not in listing
     assert not options
     monkeypatch.setattr(sys, "argv", ["scanbook"])
-    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
-    monkeypatch.setattr("builtins.input", lambda prompt: "2")
     main()
+    assert options["source"] is None
+    assert options["root"].resolve() == book.parent
+    monkeypatch.setattr(sys, "argv", ["scanbook", "review", "2", "--no-browser"])
+    main()
+    assert not options["browser"]
     assert options["source"].name == "sun.PDF"
     assert options["output"] == book.parent / "proof"
+
+
+def test_folder_library(library, monkeypatch):
+    book, options = library
+    monkeypatch.setattr(sys, "argv", ["scanbook", "library", str(book)])
+    main()
+    assert options["source"] is None
+    assert options["root"] == book
 
 
 def test_explicit_paths(library, monkeypatch):

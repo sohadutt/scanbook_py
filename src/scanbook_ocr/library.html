@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Scanbook · Library</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f6f5ef;color:#203831;font:15px/1.55 system-ui,sans-serif}
+header,nav,.row{display:flex;align-items:center;gap:12px}
+header{background:#163c34;color:#fff;padding:18px max(5vw,20px)}
+header b{font:29px Georgia,serif}header span{border-left:1px solid #66827b;padding-left:16px}
+header button{margin-left:auto;background:#f8d999;color:#183b33}
+button,a,input{font:inherit;border:1px solid #d5ddd6;border-radius:9px;padding:10px 14px;color:inherit;background:#fff}
+button,a{cursor:pointer;font-weight:600;text-decoration:none;transition:background .15s}
+button:hover,a:hover{background:#eff6ef;border-color:#66998a}button:disabled{opacity:.55;cursor:wait}
+:focus-visible{outline:3px solid #bd7217;outline-offset:3px}
+main{max-width:1250px;margin:4vh auto;padding:0 4vw}
+h1,h2,h3,p{margin:0}h1{font:34px Georgia,serif}h2{font:clamp(24px,3vw,34px)/1.4 Georgia,serif;overflow-wrap:anywhere}
+h3{font-size:17px}small,p{color:#587068}small{font-size:13px}
+.layout{display:grid;grid-template-columns:minmax(260px,32%) minmax(0,1fr);gap:24px;margin-top:22px}
+aside,article{background:white;border-radius:16px;border:1px solid #dce2da;box-shadow:0 4px 12px #163c3405}
+aside{padding:16px;align-self:start}input{width:100%;min-width:0;background:#f7f9f6}
+nav{flex-direction:column;gap:5px;margin-top:14px;max-height:63vh;overflow:auto}
+nav button{display:flex;width:100%;align-items:center;gap:12px;text-align:left;border-color:transparent;padding:12px}
+nav button[aria-current=true]{background:#e7f2ea;border-color:#a6cbb5}
+nav img{width:40px;height:56px;border-radius:4px;object-fit:cover;background:#dfe7df;flex-shrink:0}
+nav span{min-width:0}nav small,nav b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+nav b{font-weight:600}nav small{font-weight:400;margin-top:3px}
+.row{justify-content:space-between;flex-wrap:wrap}#refresh{font-size:14px}
+.detail{display:flex;align-items:center;gap:clamp(20px,3vw,42px);padding:clamp(20px,3vw,40px)}
+.info{min-width:0;flex:1}#cover{width:30%;max-height:270px;object-fit:contain;filter:drop-shadow(0 8px 9px #17352f25)}
+#filename{overflow-wrap:anywhere;margin:6px 0 18px}
+#state{display:inline-block;color:#24654e;font-weight:600;font-size:13px;background:#e7f2ea;padding:4px 10px;border-radius:20px;margin-bottom:12px}
+#open{background:#18634f;color:white;border:none;padding:13px 21px;margin-top:24px}#open:hover{background:#124a3b}
+.outputs{border-top:1px solid #e3e8e2;padding:24px clamp(20px,3vw,40px)}
+#files{display:flex;gap:9px;flex-wrap:wrap;margin-top:12px}
+#notice{color:#8a3f14;padding:12px 0}#notice:empty{display:none}
+#empty{padding:36px}#empty p{margin:12px 0}dialog{max-width:min(90%,440px);color:inherit;border:0;border-radius:16px;padding:30px}
+dialog::backdrop{background:#102d2866}progress{width:100%;accent-color:#18634f}
+@media(max-width:760px){.layout{grid-template-columns:1fr;gap:14px}nav{max-height:180px}main{margin:20px auto}header span{display:none}.detail{align-items:start}#cover{width:24%}#open{margin-top:14px;padding:10px 12px}h1{font-size:28px}}
+</style>
+<header><b>Scanbook</b><span>Library</span><button id="add">＋ Add PDF</button>
+<input hidden type="file" id="upload" accept="application/pdf,.pdf"></header>
+<main>
+<div class="row"><h1>Your books</h1><div class="row"><small id="count"></small><button id="refresh">↻ Refresh</button></div></div>
+<p role="status" id="notice"></p>
+<div class="layout">
+<aside>
+<input type="search" id="search" placeholder="Search title or filename" aria-label="Search library">
+<nav aria-label="Select a book" id="books"></nav>
+</aside>
+<section>
+<article id="empty" hidden><h2 id="emptyTitle"></h2><p id="emptyText"></p></article>
+<article id="detail" hidden>
+<div class="detail">
+<img id="cover" alt="Book cover">
+<div class="info">
+<span id="state"></span><h2 id="title"></h2><p id="filename"></p><p id="stats"></p>
+<button id="open">Start proofreading →</button>
+</div>
+</div>
+<div class="outputs"><h3>Downloads</h3><div id="files"></div></div>
+</article>
+<p style="margin-top:18px"><small>Files stay on this computer. Adding a PDF saves a copy in the library. Your original stays unchanged.</small></p>
+</section>
+</div>
+</main>
+<dialog id="loading" aria-labelledby="task"><h3 id="task"></h3><progress id="bar" aria-label="Book preparation"></progress>
+<p id="hint"></p></dialog>
+<script>
+const $=id=>document.getElementById(id);
+const formats={epub:'EPUB',pdf:'Searchable PDF',markdown:'Markdown',report:'Review report'};
+let books=[],selected;
+const initial=new URLSearchParams(location.search).get('open');
+history.replaceState(null,'',location.pathname);
+function waiting(task,hint){
+  $('bar').removeAttribute('value');
+  $('task').textContent=task;
+  $('hint').textContent=hint;
+  $('loading').showModal();
+}
+$('loading').oncancel=e=>e.preventDefault();
+async function request(url,options){
+  const response=await fetch(url,options);
+  const data=await response.json();
+  if(!response.ok) throw Error(data.error||'Request failed');
+  return data;
+}
+function status(b){return b.error?'Unavailable':b.saved?'In progress':b.exports.length?'Edition ready':'New book'}
+function pages(b){return `${b.pages.toLocaleString()} ${b.pages===1?'page':'pages'}`}
+function size(b){return b.size<1048576?`${Math.ceil(b.size/1024)} KB`:`${(b.size/1048576).toFixed(1)} MB`}
+function select(b){
+  selected=b;
+  $('detail').hidden=!b;
+  $('empty').hidden=!!b;
+  if(!b){
+    $('emptyTitle').textContent=books.length?'No matches':'Add your first book';
+    $('emptyText').textContent=books.length?'Try another title or clear the search.':'Choose Add PDF above, or put a PDF in books/ and refresh.';
+    return;
+  }
+  sessionStorage.setItem('lastBook',b.id);
+  for(const button of $('books').children)button.setAttribute('aria-current',button.value===b.id);
+  $('cover').hidden=!!b.error;
+  if(!b.error)$('cover').src='cover/'+b.id;
+  $('title').textContent=b.title;
+  $('state').textContent=status(b);
+  $('filename').textContent=b.file;
+  $('stats').textContent=b.error||`${pages(b)}  ·  ${size(b)}`;
+  $('open').disabled=!!b.error;
+  $('open').textContent=b.saved||b.exports.length?'Resume proofreading →':'Start proofreading →';
+  $('files').replaceChildren();
+  if(!b.exports.length)$('files').textContent='Start proofreading to generate the EPUB, Markdown and searchable PDF.';
+  for(const key of b.exports){
+    const link=document.createElement('a');
+    link.href=`download/${b.id}/${key}`;link.textContent='↓ '+formats[key];link.download='';
+    $('files').append(link);
+  }
+}
+function render(id){
+  const term=$('search').value.trim().toLowerCase();
+  const visible=books.filter(b=>`${b.title} ${b.file} ${b.folder}`.toLowerCase().includes(term));
+  $('books').replaceChildren();
+  $('count').textContent=`${visible.length} ${visible.length===1?'book':'books'}`;
+  for(const b of visible){
+    const button=document.createElement('button');
+    button.value=b.id;
+    const image=document.createElement('img');image.alt='';image.loading='lazy';
+    if(!b.error)image.src='cover/'+b.id;
+    const info=document.createElement('span'),title=document.createElement('b'),meta=document.createElement('small');
+    title.textContent=b.title;meta.textContent=b.error?'Unavailable':`${pages(b)} · ${status(b)}`;
+    button.title=b.folder+' / '+b.file;
+    info.append(title,meta);button.append(image,info);button.onclick=()=>select(b);
+    $('books').append(button);
+  }
+  select(visible.find(b=>b.id===id)||visible[0]);
+}
+async function load(id){
+  $('notice').textContent='Loading library…';
+  try{books=await request('books');render(id);$('notice').textContent=''}
+  catch(e){$('notice').textContent='Could not load library: '+e.message}
+}
+async function openBook(){
+  if(!selected||selected.error)return;
+  waiting('Opening '+selected.title,'Preparing the edition and loading saved edits. First-time OCR may take several minutes. The terminal shows page progress.');
+  try{
+    const response=await fetch('open/'+selected.id,{method:'POST',headers:{'X-Review':'1'}});
+    if(!response.ok)throw Error((await response.json()).error);
+    const reader=response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer='';
+    while(true){
+      const chunk=await reader.read();
+      if(chunk.done)throw Error('The server stopped before the book was ready. Please try again.');
+      const lines=(buffer+chunk.value).split('\n');
+      buffer=lines.pop();
+      for(const line of lines){
+        const result=JSON.parse(line);
+        if(result.error)throw Error(result.error);
+        if(result.url){location.assign(result.url);return}
+        $('bar').max=result.total;$('bar').value=result.done;
+        $('hint').textContent=`${result.stage} · ${result.done} / ${result.total}`;
+      }
+    }
+  }catch(e){$('loading').close();$('notice').textContent=e.message}
+}
+$('search').oninput=()=>render(selected?.id);
+$('search').onkeydown=e=>{if(e.key==='Enter'&&selected)openBook()};
+$('refresh').onclick=()=>load(selected?.id);
+$('open').onclick=openBook;
+$('add').onclick=()=>$('upload').click();
+$('upload').onchange=async()=>{
+  const file=$('upload').files[0];if(!file)return;
+  $('upload').value='';
+  if(file.size>1000000000){$('notice').textContent='Choose a PDF up to 1 GB.';return}
+  waiting('Adding PDF','Checking and copying your file…');
+  try{
+    const result=await request('import',{method:'POST',headers:{'X-Review':'1','X-Filename':encodeURIComponent(file.name)},body:file});
+    $('search').value='';await load(result.id);
+  }catch(e){$('notice').textContent=e.message}
+  finally{$('loading').close()}
+};
+window.onpageshow=e=>{if(e.persisted){$('loading').close();load(selected?.id)}};
+load(initial||sessionStorage.getItem('lastBook')).then(()=>{if(initial&&selected?.id===initial)openBook()});
+</script>
+</html>

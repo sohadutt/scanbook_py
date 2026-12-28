@@ -26,17 +26,33 @@ def discover(root):
     )
 
 
-def choose_book(source, listing):
-    """Resolve a book name or ask for a selection when several PDFs match."""
-    root = Path("books") if Path("books").is_dir() else Path(".")
+def library_root(source=None):
+    """Use a supplied directory or the local books folder."""
     if source and source.is_dir():
-        root = source
-    books = discover(root)
+        return source
+    if Path("books").is_dir() or Path("src/scanbook_ocr").is_dir():
+        return Path("books")
+    return Path(".")
+
+
+def choose_book(source, listing):
+    """Resolve a title or the number displayed by the list command."""
+    root = library_root(source)
+    books = discover(root) if root.exists() else []
     log.info("Discovered %d source PDFs under %s", len(books), root.resolve())
     if source and not source.is_dir():
         name = str(source).casefold()
-        books = [p for p in books if name in (p.stem.casefold(), p.parent.name.casefold())]
+        if not listing and name.isdecimal() and 1 <= int(name) <= len(books):
+            return books[int(name) - 1]
+        books = [
+            p
+            for p in books
+            if name in (p.stem.casefold(), p.name.casefold(), p.parent.name.casefold())
+        ]
     if not books:
+        if listing:
+            print(f"No books yet. Add PDFs to {root.resolve()}.")
+            return None
         raise ValueError(f"No matching book in {root.resolve()}. Add a PDF or pass its path.")
     if len(books) == 1 and not listing:
         return books[0]
@@ -44,15 +60,7 @@ def choose_book(source, listing):
         print(f"{i}. {path}", file=sys.stdout if listing else sys.stderr)
     if listing:
         return None
-    if not sys.stdin.isatty():
-        raise ValueError("Multiple books found. Run scanbook BOOK_NAME or pass a book directory.")
-    try:
-        choice = input("Book number: ").strip()
-    except EOFError:
-        choice = ""
-    if not choice.isdecimal() or not 1 <= int(choice) <= len(books):
-        raise ValueError("Select a book number from the list")
-    return books[int(choice) - 1]
+    raise ValueError("Several books match. Select a number with scanbook review NUMBER.")
 
 
 def review_defaults(args):
@@ -83,21 +91,31 @@ def review_defaults(args):
             root / "output/.scanbook",
         )
     args.review = True
-    print(f"Book: {source}\nEdition: {args.output}", file=sys.stderr)
 
 
 def main():
     """Parse command-line options and report errors without hiding the log location."""
     parser = argparse.ArgumentParser(
-        description="Export Markdown, searchable PDF and reflowable EPUB"
+        prog="scanbook",
+        description="Open the local book library, proofread scans or export a PDF.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Examples:
+  scanbook                   Open the library in your browser
+  scanbook list              Show book numbers and paths
+  scanbook review 1          Open the first book for proofreading
+  scanbook review night      Open a book by name
+  scanbook convert book.pdf  Export EPUB, Markdown and searchable PDF""",
     )
     parser.add_argument(
         "source",
         type=Path,
         nargs="?",
-        help="PDF to convert, or book name/folder to proofread. Omit to discover books.",
+        help="PDF to convert, book name or number to proofread, or library folder.",
     )
     parser.add_argument("--list", action="store_true", help="List available books (alias: list)")
+    parser.add_argument(
+        "--no-browser", action="store_true", help="Print the local URL without launching a browser"
+    )
     parser.add_argument("-o", "--output", type=Path, help="Output directory (default: beside PDF)")
     parser.add_argument("-l", "--language", default="ben", help="Tesseract language (default ben)")
     parser.add_argument(
@@ -120,14 +138,20 @@ def main():
     )
     parser.add_argument("--force", action="store_true", help="Replace existing exports")
     parser.add_argument(
-        "--proofread", action="store_true", help="Start the local scan review interface"
+        "--proofread", action="store_true", help="Open a PDF in the review interface"
     )
     parser.add_argument("--dictionary", type=Path, help="Extra UTF-8 word list for --proofread")
     parser.add_argument(
         "--log", type=Path, help="Activity log (default: ~/.cache/scanbook/scanbook.log)"
     )
     parser.add_argument("--no-progress", action="store_true", help="Hide terminal progress")
-    args = parser.parse_args()
+    argv = sys.argv[1:]
+    command = argv.pop(0) if argv and argv[0] in {"list", "review", "convert", "library"} else None
+    args = parser.parse_args(argv)
+    if command == "convert" and (not args.source or args.source.suffix.lower() != ".pdf"):
+        parser.error("Use scanbook convert PATH.pdf")
+    args.list |= command == "list"
+    args.proofread |= command in {"review", "library"}
     path = vars(args).pop("log")
     progress = not vars(args).pop("no_progress")
     try:
@@ -142,29 +166,32 @@ def run(args):
     proofread = vars(args).pop("proofread")
     dictionary = vars(args).pop("dictionary")
     listing = vars(args).pop("list")
-    if args.source == Path("list") and not listing:
-        listing = True
+    no_browser = vars(args).pop("no_browser")
+    if listing:
+        choose_book(args.source, True)
+        return
+    root = library_root(args.source)
+    if not args.source or args.source.is_dir():
         args.source = None
-    if (
-        listing
-        or not args.source
-        or args.source.is_dir()
-        or (not args.source.exists() and args.source.suffix.lower() != ".pdf")
-    ):
-        args.source = choose_book(args.source, listing)
-        if listing:
-            return
         proofread = True
-    if proofread:
-        review_defaults(args)
+    elif not args.source.exists() and args.source.suffix.lower() != ".pdf":
+        args.source = choose_book(args.source, listing)
+        proofread = True
     log.info("Options: %s proofread=%s dictionary=%s", args, proofread, dictionary)
-    if args.config:
-        args.config = json.loads(args.config.read_text(encoding="utf8"))
     if proofread:
         from scanbook_ocr.web import serve
 
-        serve(vars(args), dictionary)
+        root.mkdir(exist_ok=True)
+        if not args.source and (args.config or args.output or args.cache or args.force):
+            args.source = choose_book(root, False)
+        if args.source:
+            review_defaults(args)
+            if args.config:
+                args.config = json.loads(args.config.read_text(encoding="utf8"))
+        serve(vars(args), dictionary, root=root, browser=not no_browser)
         return
+    if args.config:
+        args.config = json.loads(args.config.read_text(encoding="utf8"))
     if dictionary:
         raise ValueError("--dictionary requires --proofread")
     for path in convert(**vars(args)):
